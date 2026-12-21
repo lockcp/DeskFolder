@@ -1,28 +1,34 @@
 # DeskFolder
 
-DeskFolder lets you browse and manage a folder directly from your Mac desktop. Your files stay in that folder, so it can also be a folder you already sync.
+把自选文件夹显示在 Mac 桌面，直接浏览、预览和整理文件。可以选择本地目录，也可以选择群晖 Drive 等工具同步到本机的目录。DeskFolder 无需更改系统桌面路径或 iCloud 设置。
 
-## List view
+从菜单栏选择「选择文件夹…」，再切换到「列表视图」或「图标视图」。可收藏常用目录、随时隐藏桌面上的 DeskFolder，或设置登录时启动。
 
-- Switch between a transparent background and a solid dark gray background.
-- Hold Option and drag the list header to move it. Drag any corner to resize it. The layout is saved automatically, and the desktop outside the list remains interactive.
-- Sort by name, date modified, size, kind, or date added. Drag column headers to reorder them, drag dividers to adjust widths, and right-click a header to show or hide columns.
-- Expand folders inline to see nested files, or open a folder inside DeskFolder. Subfolders show clickable breadcrumbs at the bottom of the list. Press `⌘↑` to go up one level.
-- Cut with `⌘X`, open the destination folder, then paste with `⌘V` to move the selected items.
+## 浏览和整理
 
-## Icon view
+- **列表视图**　按住 Option 拖动表头移动列表，拖动边缘或四角调整大小，可切换透明或深灰背景。表头支持排序、拖动调整列宽和顺序，右键可显示或隐藏列。点击箭头展开子目录，也可双击进入，再从底部路径返回。
+- **选择计数**　在列表中选中项目后，鼠标位于列表内时，底部显示「选择了 X 项（共 Y 项）」。搜索时，总数按当前筛选结果计算。
+- **图标视图**　支持自由摆放图标、调整大小和翻页。双击文件夹会在访达中打开。
+- **拖放收纳**　支持从访达拖入文件、从浏览器拖入文件和图片，也可把多选项目拖入子文件夹。可设置收纳盒和整桌面拖入时各自使用的目标目录。
+- **文件操作**　支持系统快速查看、原地及批量改名、创建副本、压缩为 ZIP、共享、拷贝文件路径和移到废纸篓。拷贝或移动遇到重名时自动编号，可撤销本次运行中的移动和改名。
 
-- Arrange icons freely on the desktop and adjust their size.
-- Double-click a folder to open it in Finder. Copy and drag-and-drop are available in this view.
+## 常用快捷键
 
-## File actions
+| 快捷键 | 操作 |
+| --- | --- |
+| ⌘1 / ⌘2 | 切换到图标视图 / 列表视图 |
+| ⌃F / ⌘F | 打开或关闭图标视图 / 列表视图的搜索框 |
+| 空格 | 打开或关闭系统快速查看，预览时可按 ↑ 或 ↓ 切换文件 |
+| 回车 | 原地改名单个项目，或打开批量重命名 |
+| ⌘C / ⌘V | 拷贝 / 粘贴 |
+| ⌃X 或 ⌘X，再按 ⌘V | 在列表视图中剪切并移动 |
+| ⌥⌘C | 拷贝文件路径 |
+| ⇧⌘N / ⌃⌘N | 新建文件夹 / 用所选项目新建文件夹 |
+| ⌘Z | 撤销移动或改名 |
+| ⌘⌫ | 移到废纸篓，取决于文件所在位置是否支持 |
 
-- Select multiple items, drag files in from Finder to move them, or drag items onto folders to organize them.
-- Rename directly in place. Select an item and click its name again after a short pause, or press Return.
-- Press Space to preview a file, or press `⌥⌘C` to copy the selected paths as text.
-- Pasting a folder beside the original creates a copy. Name conflicts during copy or move are resolved with numbered names.
-- Move items to the macOS Trash where the selected location supports it.
+## 与访达互通剪切
 
-## Menu bar
+在 DeskFolder 设置中开启「启用访达文件剪切」，并在系统设置中授予辅助功能权限。可在访达文件区或 DeskFolder 列表中用 ⌃X 或 ⌘X 剪切，再到访达或 DeskFolder 列表的目标位置按 ⌘V 移动。访达内也可使用这组快捷键。粘贴到访达时，由访达执行系统的「移动项目到这里」。
 
-Switch views, choose a different folder, show or hide DeskFolder, or turn on launch at login from the menu bar.
+访达的快捷键只交由一个剪切工具处理。更新后若授权失效，可在「系统设置 → 隐私与安全性 → 辅助功能」中移除旧版并添加当前应用。若快捷键未能识别选区，可在访达用 ⌘C 拷贝，再到访达或 DeskFolder 列表按 ⌥⌘V 移动。

@@ -1,0 +1,652 @@
+import AppKit
+import ApplicationServices
+import Quartz
+import ServiceManagement
+
+private final class DesktopSurface: NSWindow {
+  override var canBecomeMain: Bool { true }
+  override var canBecomeKey: Bool { true }
+
+  // Keep the controller in the main window chain while Quick Look owns key focus.
+  override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+    isVisible && (contentView as? DesktopView)?.canSupplyQuickLook == true
+  }
+
+  override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+    guard let desktop = contentView as? DesktopView else { return }
+    panel.delegate = desktop
+    panel.dataSource = desktop
+    desktop.beginPreviewNavigation(in: panel)
+    desktop.loadPreviewSelection(in: panel)
+  }
+
+  override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+    (contentView as? DesktopView)?.endPreviewNavigation()
+    panel.delegate = nil
+    panel.dataSource = nil
+  }
+
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    // The list frame has already been clamped to the workspace.
+    frameRect
+  }
+}
+
+private final class InboxSurface: NSWindow {
+  override var canBecomeKey: Bool { false }
+  override var canBecomeMain: Bool { false }
+}
+
+@main
+final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate,
+  NSDraggingDestination
+{
+  private let prefs = UserDefaults.standard
+  private var bar: NSStatusItem!
+  private var surface: DesktopSurface?
+  private lazy var canvas: DesktopView? = DesktopView(frame: .zero)
+  private var inboxSurfaces: [InboxSurface] = []
+  private var inboxMonitors: [Any] = []
+  private var inboxDragTimer: Timer?
+  private var pendingInboxHide: DispatchWorkItem?
+  private var inboxDragCancelled = false
+  private var adjustingSurface = false
+  private var settings: NSWindow?
+  private var folder: URL?
+  private var hidden = false
+  private let pathLabel = NSTextField(labelWithString: "")
+  private let visibility = NSButton(title: "显示桌面", target: nil, action: nil)
+  private let openButton = NSButton(title: "在访达中打开", target: nil, action: nil)
+  private let login = NSButton(checkboxWithTitle: "登录时启动", target: nil, action: nil)
+  private let finderMove = NSButton(
+    checkboxWithTitle: "启用访达文件剪切", target: nil, action: nil)
+  private let finderStatus = NSTextField(labelWithString: "")
+  private let desktopDrops = NSButton(
+    checkboxWithTitle: "在整个桌面识别文件拖入", target: nil, action: nil)
+  private let dropPath = NSTextField(labelWithString: "")
+  private let resetDropPath = NSButton(title: "恢复默认", target: nil, action: nil)
+  private var appName: String {
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "文件夹桌面"
+  }
+
+  @MainActor static func main() {
+    let app = NSApplication.shared
+    let delegate = DeskFolderApp()
+    app.setActivationPolicy(.accessory)
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+  }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    NSApp.servicesMenu = NSMenu(title: "系统服务")
+    NSApp.registerServicesMenuSendTypes(DesktopView.serviceTypes, returnTypes: [])
+    bar = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let menu = NSMenu()
+    menu.delegate = self
+    menu.autoenablesItems = false
+    bar.menu = menu
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(screenChanged),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(trashFailed(_:)),
+      name: Notification.Name("CanvasTrashFailed"), object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activeAppChanged),
+      name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    hidden = prefs.bool(forKey: "CanvasHidden")
+    if let path = prefs.string(forKey: "CanvasFolder"), validFolder(path) {
+      folder = URL(fileURLWithPath: path, isDirectory: true)
+    }
+    refreshSurface()
+    if folder == nil { showSettings() }
+  }
+
+  @objc private func trashFailed(_ note: Notification) {
+    guard let message = note.userInfo?["message"] as? String else { return }
+    canvas?.showFileMessage(message)
+  }
+
+  private func validFolder(_ path: String) -> Bool {
+    var directory: ObjCBool = false
+    return FileManager.default.fileExists(atPath: path, isDirectory: &directory)
+      && directory.boolValue && FileManager.default.isReadableFile(atPath: path)
+  }
+
+  @objc private func screenChanged() {
+    if surface == nil {
+      refreshSurface()
+      return
+    }
+    updateSurfaceFrame()
+    refreshInboxSurfaces()
+  }
+
+  private func updateSurfaceFrame() {
+    guard !adjustingSurface, let panel = surface, let view = canvas,
+      let workspace = NSScreen.screens.first?.visibleFrame
+    else { return }
+    adjustingSurface = true
+    defer { adjustingSurface = false }
+
+    // The panel alone owns screen placement. Its content always draws at (0, 0).
+    view.workspaceSize = workspace.size
+    let frame: NSRect
+    if view.isListMode {
+      frame = DesktopView.windowRect(for: view.interactiveListFrame, in: workspace)
+    } else {
+      frame = workspace
+    }
+    guard !frame.isEmpty, panel.frame != frame else { return }
+    panel.setFrame(frame, display: false, animate: false)
+    view.needsDisplay = true
+    panel.invalidateCursorRects(for: view)
+  }
+
+  private func refreshSurface() {
+    if let folder, !hidden, let screen = NSScreen.screens.first {
+      if surface == nil {
+        let frame = screen.visibleFrame
+        let panel = DesktopSurface(
+          contentRect: frame, styleMask: [.borderless],
+          backing: .buffered, defer: false, screen: screen)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.isReleasedWhenClosed = false
+        panel.isExcludedFromWindowsMenu = true
+        panel.ignoresMouseEvents = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+        let view = canvas ?? DesktopView(frame: .zero)
+        view.frame = NSRect(origin: .zero, size: frame.size)
+        view.workspaceSize = frame.size
+        panel.delegate = self
+        panel.contentView = view
+        panel.registerForDraggedTypes(DesktopView.dropTypes)
+        surface = panel
+        canvas = view
+        view.onInteractionFrameChange = { [weak self] in self?.updateSurfaceFrame() }
+        view.onViewModeChange = { [weak self] in
+          self?.refreshInboxSurfaces()
+          self?.canvas?.refreshFinderCut()
+        }
+      }
+      canvas?.setFolder(folder)
+      updateSurfaceFrame()
+      surface?.orderFrontRegardless()
+    } else {
+      canvas?.closeQuickLook()
+      surface?.orderOut(nil)
+    }
+    refreshInboxSurfaces()
+    canvas?.refreshFinderCut()
+    updateControls()
+  }
+
+  @objc private func activeAppChanged() {
+    canvas?.refreshFinderCut()
+    if settings?.isVisible == true { updateFinderStatus() }
+  }
+
+  private func updateFinderStatus() {
+    finderStatus.stringValue = finderMove.state == .on
+      ? (canvas?.finderCutStatus ?? "请授权辅助功能")
+      : "开启后，访达内和列表之间都能用剪切快捷键"
+    finderStatus.toolTip = finderStatus.stringValue
+  }
+
+  private func resetInboxSurfaces() {
+    inboxMonitors.forEach(NSEvent.removeMonitor)
+    inboxMonitors.removeAll()
+    inboxDragCancelled = false
+    endInboxDrag()
+    inboxSurfaces.removeAll()
+  }
+
+  private func refreshInboxSurfaces() {
+    resetInboxSurfaces()
+    guard !hidden, folder != nil, canvas?.isListMode == true,
+      prefs.bool(forKey: DesktopView.wholeDesktopDropKey) else { return }
+    inboxSurfaces = NSScreen.screens.map { screen in
+      let panel = InboxSurface(contentRect: screen.visibleFrame, styleMask: [.borderless],
+        backing: .buffered, defer: false, screen: screen)
+      panel.isOpaque = false
+      // A small alpha gives the window a hit region while a drag is in progress.
+      panel.backgroundColor = NSColor.black.withAlphaComponent(0.004)
+      panel.hasShadow = false
+      panel.hidesOnDeactivate = false
+      panel.isReleasedWhenClosed = false
+      panel.isExcludedFromWindowsMenu = true
+      panel.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 2)
+      panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+      panel.delegate = self
+      panel.registerForDraggedTypes(DesktopView.dropTypes)
+      return panel
+    }
+    let events: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+    if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] event in
+      self?.handleInboxEvent(event)
+    }) { inboxMonitors.append(global) }
+    if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .keyDown], handler: { [weak self] event in
+      self?.handleInboxEvent(event)
+      return event
+    }) { inboxMonitors.append(local) }
+  }
+
+  private func handleInboxEvent(_ event: NSEvent) {
+    switch event.type {
+    case .leftMouseDown:
+      inboxDragCancelled = false
+      endInboxDrag()
+      beginInboxTracking(from: NSEvent.mouseLocation)
+    case .leftMouseDragged:
+      if !inboxDragCancelled, inboxDragTimer == nil { beginInboxTracking(from: nil) }
+    case .leftMouseUp:
+      inboxDragCancelled = false
+      endInboxDrag(afterDrop: true)
+    case .keyDown where event.keyCode == 53:
+      inboxDragCancelled = inboxDragTimer != nil
+      endInboxDrag()
+    default: break
+    }
+  }
+
+  private func beginInboxTracking(from start: NSPoint?) {
+    guard !inboxSurfaces.isEmpty, CGEventSource.buttonState(.combinedSessionState, button: .left)
+    else { return }
+    pendingInboxHide?.cancel()
+    pendingInboxHide = nil
+    // AppKit drag sessions can consume mouseDragged and mouseUp. Sample only while held.
+    let timer = Timer(timeInterval: 0.03, repeats: true) { [weak self] timer in
+      guard let self else { timer.invalidate(); return }
+      guard CGEventSource.buttonState(.combinedSessionState, button: .left) else {
+        self.endInboxDrag(afterDrop: true)
+        return
+      }
+      guard self.inboxSurfaces.first?.isVisible == false else { return }
+      let point = NSEvent.mouseLocation
+      if let start, hypot(point.x - start.x, point.y - start.y) < 4 { return }
+      for panel in self.inboxSurfaces { panel.orderFrontRegardless() }
+    }
+    inboxDragTimer = timer
+    RunLoop.main.add(timer, forMode: .common)
+    if start == nil { timer.fire() }
+  }
+
+  private func endInboxDrag(afterDrop: Bool = false) {
+    inboxDragTimer?.invalidate()
+    inboxDragTimer = nil
+    pendingInboxHide?.cancel()
+    pendingInboxHide = nil
+    guard inboxSurfaces.contains(where: { $0.isVisible }) else { return }
+    if afterDrop {
+      // The physical release may precede delivery of performDragOperation.
+      let hide = DispatchWorkItem { [weak self] in self?.endInboxDrag() }
+      pendingInboxHide = hide
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: hide)
+    } else {
+      for panel in inboxSurfaces { panel.orderOut(nil) }
+    }
+  }
+
+  private func updateControls() {
+    let shown = !hidden && folder != nil
+    let image = NSImage(
+      systemSymbolName: shown ? "desktopcomputer" : "rectangle.dashed",
+      accessibilityDescription: appName)
+    image?.isTemplate = true
+    bar.button?.image = image
+    bar.button?.toolTip = appName + " · " + (shown ? "已显示" : "已隐藏")
+    pathLabel.stringValue =
+      folder.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "请选择要显示在桌面上的文件夹"
+    pathLabel.toolTip = folder?.path
+    openButton.isEnabled = folder != nil
+    visibility.title = shown ? "隐藏桌面" : "显示桌面"
+    visibility.isEnabled = folder != nil
+    let status = SMAppService.mainApp.status
+    login.state = status == .enabled || status == .requiresApproval ? .on : .off
+    finderMove.state = prefs.bool(forKey: FinderPasteBridge.preference) ? .on : .off
+    finderMove.title = "启用访达文件剪切"
+      + (finderMove.state == .on && !AXIsProcessTrusted() ? "（待授权辅助功能）" : "")
+    updateFinderStatus()
+    desktopDrops.state = prefs.bool(forKey: DesktopView.wholeDesktopDropKey) ? .on : .off
+    let target = prefs.object(forKey: DesktopView.desktopDropPathKey)
+    let path = target as? String
+    dropPath.stringValue = path.map { ($0 as NSString).abbreviatingWithTildeInPath }
+      ?? (target == nil ? "当前浏览的文件夹" : "无效目录，请重新选择")
+    dropPath.toolTip = path
+    resetDropPath.isEnabled = target != nil
+    login.title = status == .requiresApproval ? "登录时启动（等待系统批准）" : "登录时启动"
+  }
+
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    menu.removeAllItems()
+    func entry(
+      _ title: String, _ action: Selector?, _ symbol: String, _ enabled: Bool = true,
+      _ key: String = ""
+    ) {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+      item.target = self
+      item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      item.isEnabled = enabled && action != nil
+      menu.addItem(item)
+    }
+    entry(folder.map { String($0.lastPathComponent.prefix(36)) } ?? "未选择文件夹", nil, "folder")
+    menu.addItem(.separator())
+    entry(hidden ? "显示桌面" : "隐藏桌面", #selector(toggle), hidden ? "eye" : "eye.slash", folder != nil)
+    entry("选择文件夹…", #selector(choose), "folder.badge.plus")
+    addFolderMenus(to: menu)
+    entry("在访达中打开", #selector(open), "arrow.up.forward.square", folder != nil)
+    menu.addItem(.separator())
+    let list = canvas?.isListMode == true
+    entry("图标视图", #selector(showIcons), "square.grid.2x2", canvas != nil, "1")
+    menu.items.last?.state = list ? .off : .on
+    entry("列表视图", #selector(showList), "list.bullet", canvas != nil, "2")
+    menu.items.last?.state = list ? .on : .off
+    if list {
+      entry("不透明背景", #selector(toggleListBackground), "rectangle.fill")
+      menu.items.last?.state = canvas?.hasOpaqueListBackground == true ? .on : .off
+    }
+    menu.addItem(.separator())
+    entry("设置…", #selector(showSettings), "gearshape", true, ",")
+    entry("退出" + appName, #selector(quit), "power", true, "q")
+  }
+
+  @objc private func showIcons() {
+    if let canvas, canvas.isListMode { canvas.toggleListMode() }
+  }
+
+  @objc private func toggleListBackground() {
+    canvas?.toggleListBackground()
+  }
+
+  @objc private func showList() {
+    if let canvas, !canvas.isListMode { canvas.toggleListMode() }
+  }
+
+  @objc private func open() {
+    guard let folder else { return }
+    NSWorkspace.shared.open(folder)
+  }
+
+  @objc private func toggle() {
+    guard folder != nil else {
+      showSettings()
+      return
+    }
+    hidden.toggle()
+    prefs.set(hidden, forKey: "CanvasHidden")
+    refreshSurface()
+  }
+
+  private let favoritesKey = "DeskFolderFavoritePaths"
+  private let inboxKey = "DeskFolderInboxPath"
+  private var favorites: [String] { prefs.stringArray(forKey: favoritesKey) ?? [] }
+
+  private func addFolderMenus(to menu: NSMenu) {
+    @discardableResult
+    func add(_ menu: NSMenu, _ title: String, _ symbol: String, _ action: Selector? = nil)
+      -> NSMenuItem
+    {
+      let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+      item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      item.target = self
+      return item
+    }
+    let starred = NSMenu()
+    starred.autoenablesItems = false
+    add(menu, "常用文件夹", "star").submenu = starred
+    let paths = favorites
+    let current = folder?.path
+    let saved = current.map(paths.contains) ?? false
+    add(starred, saved ? "取消收藏当前文件夹" : "收藏当前文件夹", saved ? "star.slash" : "star",
+      #selector(toggleFavorite)).isEnabled = current != nil
+    if !paths.isEmpty {
+      starred.addItem(.separator())
+      let remove = NSMenu()
+      let names = paths.map { URL(fileURLWithPath: $0, isDirectory: true).lastPathComponent }
+      let counts = Dictionary(grouping: names, by: { $0 })
+      for (path, name) in zip(paths, names) {
+        let label = counts[name]?.count == 1 ? name : (path as NSString).abbreviatingWithTildeInPath
+        let title = label.count > 42 ? "…" + String(label.suffix(41)) : label
+        let item = add(starred, title, "folder", #selector(switchFavorite(_:)))
+        item.state = path == current ? .on : .off
+        let deletion = add(remove, title, "star.slash", #selector(removeFavorite(_:)))
+        for entry in [item, deletion] {
+          entry.toolTip = path
+          entry.representedObject = path
+        }
+      }
+      starred.addItem(.separator())
+      add(starred, "移除收藏", "star.slash").submenu = remove
+    }
+    let inbox = NSMenu()
+    add(menu, "待整理", "tray").submenu = inbox
+    add(inbox, "选择待整理文件夹…", "folder.badge.plus", #selector(chooseInbox))
+    if let path = prefs.string(forKey: inboxKey) {
+      let name = URL(fileURLWithPath: path, isDirectory: true).lastPathComponent
+      add(inbox, "打开「" + String(name.prefix(28)) + "」", "folder", #selector(openInbox)).toolTip = path
+      add(inbox, "取消设置", "xmark.circle", #selector(clearInbox))
+    }
+  }
+
+  @objc private func toggleFavorite() {
+    guard let path = folder?.path else { return }
+    let paths = favorites
+    prefs.set(paths.contains(path) ? paths.filter { $0 != path } : paths + [path], forKey: favoritesKey)
+  }
+
+  @objc private func removeFavorite(_ sender: NSMenuItem) {
+    guard let path = sender.representedObject as? String else { return }
+    prefs.set(favorites.filter { $0 != path }, forKey: favoritesKey)
+  }
+
+  @objc private func switchFavorite(_ sender: NSMenuItem) {
+    guard let path = sender.representedObject as? String else { return }
+    showFolder(URL(fileURLWithPath: path, isDirectory: true))
+  }
+
+  @objc private func chooseInbox() {
+    guard let choice = pickFolder("选择待整理文件夹") else { return }
+    guard validFolder(choice.path), FileManager.default.isWritableFile(atPath: choice.path) else {
+      alert("无法读写所选文件夹，请检查访问权限。")
+      return
+    }
+    prefs.set(choice.path, forKey: inboxKey)
+  }
+
+  @objc private func openInbox() {
+    guard let path = prefs.string(forKey: inboxKey) else { return }
+    if !validFolder(path) || !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
+      alert("无法打开待整理文件夹，请检查位置或重新选择。")
+    }
+  }
+
+  @objc private func setDesktopDrops() {
+    prefs.set(desktopDrops.state == .on, forKey: DesktopView.wholeDesktopDropKey)
+    refreshInboxSurfaces()
+  }
+
+  @objc private func chooseDropPath() {
+    guard let choice = pickFolder("选择列表外桌面拖入的目标文件夹") else { return }
+    guard DesktopView.desktopDropDestination(current: choice, configured: choice.path) != nil else {
+      alert("无法读写所选文件夹，请检查访问权限。")
+      return
+    }
+    prefs.set(choice.path, forKey: DesktopView.desktopDropPathKey)
+    updateControls()
+  }
+
+  @objc private func clearDropPath() {
+    prefs.removeObject(forKey: DesktopView.desktopDropPathKey)
+    updateControls()
+  }
+
+  @objc private func clearInbox() {
+    prefs.removeObject(forKey: inboxKey)
+  }
+
+  @objc private func choose() {
+    if let choice = pickFolder("选择桌面文件夹") { showFolder(choice) }
+  }
+
+  private func pickFolder(_ title: String) -> URL? {
+    NSApp.activate(ignoringOtherApps: true)
+    let picker = NSOpenPanel()
+    picker.canChooseDirectories = true
+    picker.canChooseFiles = false
+    picker.allowsMultipleSelection = false
+    picker.canCreateDirectories = true
+    picker.prompt = "选择"
+    picker.directoryURL = folder
+    picker.title = title
+    return picker.runModal() == .OK ? picker.url?.standardizedFileURL : nil
+  }
+
+  private func showFolder(_ choice: URL) {
+    guard validFolder(choice.path) else {
+      alert("无法读取所选文件夹，请检查访问权限。")
+      return
+    }
+    canvas?.closeQuickLook()
+    folder = choice
+    hidden = false
+    prefs.set(choice.path, forKey: "CanvasFolder")
+    prefs.set(false, forKey: "CanvasHidden")
+    refreshSurface()
+  }
+
+  @objc private func setFinderMove() {
+    let enabled = finderMove.state == .on
+    prefs.set(enabled, forKey: FinderPasteBridge.preference)
+    if enabled && !AXIsProcessTrusted() {
+      let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+      _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+    canvas?.refreshFinderCut()
+    updateControls()
+  }
+
+  func applicationDidBecomeActive(_ notification: Notification) {
+    if settings?.isVisible == true { updateControls() }
+  }
+
+  @objc private func setLogin() {
+    do {
+      let service = SMAppService.mainApp
+      if login.state == .on {
+        try service.register()
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+      } else {
+        try service.unregister()
+      }
+    } catch { alert("登录项设置失败。\n" + error.localizedDescription) }
+    updateControls()
+  }
+
+  private func alert(_ text: String) {
+    let alert = NSAlert()
+    alert.messageText = appName
+    alert.informativeText = text
+    alert.runModal()
+  }
+
+  @objc private func showSettings() {
+    if settings == nil {
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 444, height: 368),
+        styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+      window.title =
+        appName + " "
+        + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+          ?? "1.0")
+      window.isReleasedWhenClosed = false
+      let title = NSTextField(labelWithString: "桌面文件夹")
+      title.font = .systemFont(ofSize: 17, weight: .semibold)
+      title.frame = NSRect(x: 24, y: 263, width: 240, height: 26)
+      let chooseButton = NSButton(title: "选择文件夹…", target: self, action: #selector(choose))
+      chooseButton.frame = NSRect(x: 304, y: 258, width: 122, height: 34)
+      pathLabel.font = .systemFont(ofSize: 13)
+      pathLabel.textColor = .secondaryLabelColor
+      pathLabel.lineBreakMode = .byTruncatingMiddle
+      pathLabel.frame = NSRect(x: 24, y: 229, width: 396, height: 24)
+      desktopDrops.target = self
+      desktopDrops.action = #selector(setDesktopDrops)
+      desktopDrops.frame = NSRect(x: 22, y: 196, width: 390, height: 23)
+      let hint = NSTextField(labelWithString: "仅适用于列表外的桌面空白处。默认存入当前浏览的文件夹。")
+      hint.font = .systemFont(ofSize: 12)
+      hint.textColor = .secondaryLabelColor
+      hint.frame = NSRect(x: 42, y: 171, width: 382, height: 20)
+      dropPath.lineBreakMode = .byTruncatingMiddle
+      dropPath.frame = NSRect(x: 42, y: 145, width: 378, height: 20)
+      let chooseDrop = NSButton(title: "选择拖入目录…", target: self, action: #selector(chooseDropPath))
+      chooseDrop.frame = NSRect(x: 35, y: 104, width: 138, height: 34)
+      resetDropPath.target = self
+      resetDropPath.action = #selector(clearDropPath)
+      resetDropPath.frame = NSRect(x: 174, y: 104, width: 102, height: 34)
+      login.target = self
+      login.action = #selector(setLogin)
+      login.frame = NSRect(x: 22, y: 72, width: 390, height: 23)
+      finderMove.target = self
+      finderMove.action = #selector(setFinderMove)
+      finderMove.toolTip = "在访达文件区或 DeskFolder 列表按 ⌃X 或 ⌘X，到访达或列表目标位置按 ⌘V。需要辅助功能。访达的剪切快捷键请只交给一个工具处理。"
+      finderMove.frame = NSRect(x: 22, y: 128, width: 407, height: 23)
+      finderStatus.font = .systemFont(ofSize: 12)
+      finderStatus.textColor = .secondaryLabelColor
+      finderStatus.lineBreakMode = .byTruncatingTail
+      finderStatus.frame = NSRect(x: 42, y: 103, width: 390, height: 21)
+      for control in [title, chooseButton, pathLabel, desktopDrops, hint, dropPath, chooseDrop,
+        resetDropPath] as [NSView] { control.frame.origin.y += 56 }
+      openButton.target = self
+      openButton.action = #selector(open)
+      openButton.frame = NSRect(x: 17, y: 17, width: 138, height: 34)
+      visibility.target = self
+      visibility.action = #selector(toggle)
+      visibility.frame = NSRect(x: 302, y: 17, width: 124, height: 34)
+      visibility.keyEquivalent = "\r"
+      for view in [title, chooseButton, pathLabel, desktopDrops, hint, dropPath, chooseDrop,
+        resetDropPath, finderMove, finderStatus, login, openButton, visibility] as [NSView]
+      {
+        window.contentView?.addSubview(view)
+      }
+      window.center()
+      settings = window
+    }
+    updateControls()
+    NSApp.activate(ignoringOtherApps: true)
+    settings?.deminiaturize(nil)
+    settings?.makeKeyAndOrderFront(nil)
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+  {
+    showSettings()
+    return true
+  }
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+  func applicationWillTerminate(_ notification: Notification) { resetInboxSurfaces() }
+  @objc private func quit() { NSApp.terminate(nil) }
+}
+
+extension DeskFolderApp {
+  func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    canvas?.draggingEntered(sender) ?? []
+  }
+  func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    canvas?.draggingUpdated(sender) ?? []
+  }
+  func draggingExited(_ sender: NSDraggingInfo?) { canvas?.draggingExited(sender) }
+  func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    canvas?.prepareForDragOperation(sender) ?? false
+  }
+  func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    canvas?.performDragOperation(sender) ?? false
+  }
+  func draggingEnded(_ sender: NSDraggingInfo) {
+    canvas?.draggingEnded(sender)
+    inboxDragCancelled = CGEventSource.buttonState(.combinedSessionState, button: .left)
+    endInboxDrag()
+  }
+}
