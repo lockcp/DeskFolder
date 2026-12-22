@@ -1294,9 +1294,8 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     item.state = hasOpaqueListBackground ? .on : .off
   }
 
-  private func drawList(_ attrs: [NSAttributedString.Key: Any]) {
-    let surfaceInk = self.surfaceInk
-    let surfacePaper = self.surfacePaper
+  private func drawList(_ attrs: [NSAttributedString.Key: Any], lightSurface: Bool,
+    surfaceInk: NSColor, surfacePaper: NSColor) {
     let xs = columns
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineBreakMode = .byTruncatingMiddle
@@ -1366,6 +1365,8 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
     let evenAlpha: CGFloat = lightSurface ? (hasOpaqueListBackground ? 0.18 : 0.50) : 0.15
     let oddAlpha: CGFloat = lightSurface ? (hasOpaqueListBackground ? 0.72 : 0.62) : 0.24
+    let evenFill = surfacePaper.withAlphaComponent(evenAlpha)
+    let oddFill = surfacePaper.withAlphaComponent(oddAlpha)
     for i in visibleRows(in: body) {
       let u = urls[i]
       guard let r = rects[u], needsToDraw(r) else { continue }
@@ -1374,7 +1375,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         + min(CGFloat(depths[u] ?? 0) * 16, max(0, xs[iconSlot + 1] - xs[iconSlot] - 86))
       let target = targetFolder == u
       let bg = NSBezierPath(roundedRect: r.insetBy(dx: 0, dy: 0.5), xRadius: 5, yRadius: 5)
-      surfacePaper.withAlphaComponent(i % 2 == 0 ? evenAlpha : oddAlpha).setFill()
+      (i.isMultiple(of: 2) ? evenFill : oddFill).setFill()
       bg.fill()
       if target || selection.contains(u) {
         (target
@@ -1811,6 +1812,9 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   override func draw(_ dirtyRect: NSRect) {
     NSColor(white: 0.5, alpha: 1.0 / 255.0).setFill()
     dirtyRect.fill(using: .copy)
+    let lightSurface = self.lightSurface
+    let surfaceInk: NSColor = lightSurface ? .black : .white
+    let surfacePaper: NSColor = lightSurface ? .white : .black
     let shadow = NSShadow()
     shadow.shadowBlurRadius = 3
     shadow.shadowColor = surfacePaper.withAlphaComponent(lightSurface ? 0.85 : 1)
@@ -1823,7 +1827,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       .shadow: shadow, .paragraphStyle: style,
     ]
     if isListMode {
-      drawList(attrs)
+      drawList(attrs, lightSurface: lightSurface, surfaceInk: surfaceInk, surfacePaper: surfacePaper)
     } else {
       if !searchQuery.isEmpty, urls.isEmpty, !failed, let field = searchField {
         (ui("没有匹配的项目", "No matching items") as NSString).draw(

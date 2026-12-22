@@ -1,10 +1,20 @@
 import AppKit
+import os
 
 enum Interface {
   static let languageKey = "DeskFolderLanguage"
   static let appearanceKey = "DeskFolderAppearance"
 
-  static var usesEnglish: Bool {
+  // File operations also format messages away from the main thread.
+  private static let english = OSAllocatedUnfairLock(initialState: readLanguage())
+  static var usesEnglish: Bool { english.withLock { $0 } }
+
+  static func refreshLanguage() {
+    let value = readLanguage()
+    english.withLock { $0 = value }
+  }
+
+  private static func readLanguage() -> Bool {
     switch UserDefaults.standard.string(forKey: languageKey) {
     case "zh": return false
     case "en": return true
@@ -21,8 +31,8 @@ enum Interface {
   }
 }
 
-func ui(_ chinese: String, _ english: String) -> String {
-  Interface.usesEnglish ? english : chinese
+func ui(_ chinese: @autoclosure () -> String, _ english: @autoclosure () -> String) -> String {
+  Interface.usesEnglish ? english() : chinese()
 }
 
 extension NSView {
@@ -37,6 +47,8 @@ extension NSView {
 struct HoverGate {
   private var manualDeadline: TimeInterval?
 
+  var hasRequest: Bool { manualDeadline != nil }
+
   mutating func requestShow(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
     manualDeadline = now + 2.5
   }
@@ -50,8 +62,8 @@ struct HoverGate {
     return holding || manual || (inside && permitted)
   }
 
-  static func holding(visible: Bool, modal: Bool, preview: Bool, menu: Bool,
+  static func holding(modal: Bool, preview: Bool, menu: Bool,
     leftDown: Bool, tracking: Bool, receiving: Bool) -> Bool {
-    visible && (modal || preview || menu || (leftDown && (tracking || receiving)))
+    modal || preview || menu || (leftDown && (tracking || receiving))
   }
 }

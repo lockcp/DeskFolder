@@ -78,11 +78,12 @@ final class ReleaseFeed: NSObject, URLSessionTaskDelegate {
     guard let http = response as? HTTPURLResponse, http.url == endpoint else { throw FeedError.network }
     if http.statusCode == 404 { throw FeedError.noRelease }
     guard http.statusCode == 200, http.expectedContentLength <= maxBytes else { throw FeedError.network }
-    var data = Data()
+    var data = Data(capacity: max(0, Int(http.expectedContentLength)))
     for try await byte in stream {
       guard data.count < maxBytes else { throw FeedError.invalidRelease }
       data.append(byte)
     }
+    try Task.checkCancellation()
     return try parse(data, current: current)
   }
 

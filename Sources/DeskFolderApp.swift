@@ -96,6 +96,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var folder: URL?
   private var hidden = false
   private let hoverRevealKey = "DeskFolderRevealListOnHover"
+  private lazy var hoverEnabled = prefs.bool(forKey: hoverRevealKey)
   private var hoverRevealTimer: Timer?
   private var hoverGate = HoverGate()
   private var idleDragGeneration = NSPasteboard(name: .drag).changeCount
@@ -284,7 +285,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   private var usesHoverReveal: Bool {
-    !hidden && folder != nil && canvas?.isListMode == true && prefs.bool(forKey: hoverRevealKey)
+    !hidden && folder != nil && canvas?.isListMode == true && hoverEnabled
   }
 
   private func refreshHoverReveal() {
@@ -334,16 +335,19 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     let buttons = NSEvent.pressedMouseButtons
     let board = NSPasteboard(name: .drag)
     if buttons == 0 { idleDragGeneration = board.changeCount }
+    // Sample the drag generation even outside the panel, before the button goes down.
+    let visible = surface.isVisible
+    guard inside || visible || hoverGate.hasRequest else { return }
     let fileDrag = inside && buttons & 1 != 0 && board.changeCount != idleDragGeneration
       && board.availableType(from: DesktopView.dropTypes) != nil
     let clear = inside && canReveal(at: point, dragging: fileDrag)
-    let holding = HoverGate.holding(visible: surface.isVisible,
+    let holding = visible && !clear && HoverGate.holding(
       modal: surface.attachedSheet != nil || NSApp.modalWindow != nil,
       preview: canvas?.isPreviewing == true, menu: canvas?.trackingContextMenu == true,
       leftDown: buttons & 1 != 0, tracking: canvas?.trackingListGesture == true,
       receiving: canvas?.isReceivingFileDrag == true)
     let shouldShow = hoverGate.visible(inside: inside, permitted: clear, holding: holding)
-    guard shouldShow != surface.isVisible else { return }
+    guard shouldShow != visible else { return }
     if shouldShow {
       updateSurfaceFrame()
       surface.orderFrontRegardless()
@@ -357,6 +361,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   @objc private func setHoverReveal(_ sender: NSButton) {
     let enabled = sender.state == .on
     guard folder != nil else { updateControls(); return }
+    hoverEnabled = enabled
     prefs.set(enabled, forKey: hoverRevealKey)
     hoverGate = HoverGate()
     if enabled {
@@ -515,7 +520,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private func updateVisibilityControls() {
     hoverReveal.isEnabled = folder != nil
     hoverReveal.state = usesHoverReveal ? .on : .off
-    let paused = !usesHoverReveal && prefs.bool(forKey: hoverRevealKey)
+    let paused = !usesHoverReveal && hoverEnabled
     hoverReveal.title = paused ? ui("恢复列表悬停显示（已暂停）", "Resume list on hover (paused)")
       : ui("鼠标移入列表区域时显示，移出时隐藏", "Show the list on desktop hover and hide it on exit")
     let shown = surface?.isVisible == true
@@ -982,6 +987,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   @objc private func chooseLanguage(_ button: NSPopUpButton) {
     guard languageOptions.indices.contains(button.indexOfSelectedItem) else { return }
     prefs.set(languageOptions[button.indexOfSelectedItem], forKey: Interface.languageKey)
+    Interface.refreshLanguage()
     if recordingShortcut != nil { finishShortcutRecording() }
     shortcutStatusMessage = ""
     searchShortcutStatusMessage = ""

@@ -567,10 +567,18 @@ final class FileOperations: NSObject {
   }
 
   func trash(_ urls: [URL], done: @escaping () -> Void) {
-    guard let first = urls.first else {
-      done()
-      return
+    guard let first = urls.first else { done(); return }
+    // A sync provider can replace an item while the confirmation dialog is open.
+    Operation.trashQueue.async {
+      let identities = urls.reduce(into: [URL: Identity]()) { $0[$1] = try? Identity($1) }
+      DispatchQueue.main.async {
+        self.confirmTrash(urls, first: first, identities: identities, done: done)
+      }
     }
+  }
+
+  private func confirmTrash(_ urls: [URL], first: URL, identities: [URL: Identity],
+    done: @escaping () -> Void) {
     let panel = NSAlert()
     panel.messageText =
       urls.count == 1 ? ui("将“\(first.lastPathComponent)”移到废纸篓？", "Move “\(first.lastPathComponent)” to the Trash?") : ui("将所选的 \(urls.count) 个项目移到废纸篓？", "Move \(urls.count) selected items to the Trash?")
@@ -582,6 +590,9 @@ final class FileOperations: NSObject {
       return
     }
     perform(.trash, urls, done: done) { item in
+      guard let original = identities[item], try Identity(item) == original else {
+        throw FileError(ui("项目已变化，已跳过。", "The item changed and was skipped."))
+      }
       try FileManager.default.trashItem(at: item, resultingItemURL: nil)
       var info = stat()
       guard lstat(item.path, &info) != 0 else {
