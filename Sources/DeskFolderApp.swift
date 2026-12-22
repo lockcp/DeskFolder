@@ -82,6 +82,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 {
   private let prefs = UserDefaults.standard
   private var bar: NSStatusItem!
+  private let updates = UpdateChecker()
   private var surface: DesktopSurface?
   private lazy var canvas: DesktopView? = DesktopView(frame: .zero)
   private var searchKeyMonitor: Any?
@@ -181,6 +182,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
     updateSearchShortcut()
     refreshSurface()
+    updates.schedule()
     if folder == nil { showSettings() }
   }
 
@@ -566,6 +568,8 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
     menu.addItem(.separator())
     entry(ui("设置…", "Settings…"), #selector(showSettings), "gearshape", true, ",")
+    entry(updates.menuTitle, #selector(checkForUpdates), "arrow.triangle.2.circlepath",
+      !updates.checkingManually)
     entry(ui("退出", "Quit ") + appName, #selector(quit), "power", true, "q")
   }
 
@@ -940,6 +944,12 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     alert.runModal()
   }
 
+  @objc private func checkForUpdates() { updates.check(manual: true) }
+
+  @objc private func setAutomaticUpdates(_ control: NSButton) {
+    updates.automatic = control.state == .on
+  }
+
   private let appearanceOptions = ["system", "light", "dark"]
   private let languageOptions = ["system", "zh", "en"]
 
@@ -989,7 +999,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   @objc private func showSettings() {
     if settings == nil {
       let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 444, height: 606),
+        contentRect: NSRect(x: 0, y: 0, width: 444, height: 640),
         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
       window.title =
         appName + " "
@@ -998,6 +1008,13 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       window.isReleasedWhenClosed = false
       window.delegate = self
       addPresentationControls(to: window)
+      let automatic = NSButton(
+        checkboxWithTitle: ui("每天自动检查更新", "Automatically check for updates daily"),
+        target: self, action: #selector(setAutomaticUpdates(_:)))
+      automatic.state = updates.automatic ? .on : .off
+      automatic.frame = NSRect(x: 22, y: 594, width: 402, height: 24)
+      automatic.toolTip = ui("仅查询 GitHub 正式版，手动下载和安装。", "Checks GitHub releases only. Download and installation are manual.")
+      window.contentView?.addSubview(automatic)
       openButton.title = ui("在访达中打开", "Open in Finder")
       hoverReveal.title = ui("鼠标移入列表区域时显示，移出时隐藏", "Show the list on desktop hover and hide it on exit")
       desktopDrops.title = ui("在整个桌面识别文件拖入", "Accept file drops across the desktop")
@@ -1106,6 +1123,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
   func applicationWillTerminate(_ notification: Notification) {
+    updates.stop()
     if let searchKeyMonitor { NSEvent.removeMonitor(searchKeyMonitor) }
     searchKeyMonitor = nil
     if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
