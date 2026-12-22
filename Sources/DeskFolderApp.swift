@@ -306,41 +306,31 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     updateHoverReveal()
   }
 
-  // Ignore the desktop layer and transient system overlays. Show Desktop may leave the
-  // previous application active with all of its document windows pushed offscreen.
+  // Ask WindowServer which window is actually under the pointer. Do not infer
+  // desktop visibility from the frontmost app or unrelated windows on this Space.
   private func canReveal(at point: NSPoint, dragging: Bool) -> Bool {
-    guard let screen = NSScreen.screens.first else { return false }
-    let front = NSWorkspace.shared.frontmostApplication
-    let desktopActive = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier
-      || front?.bundleIdentifier == "com.apple.finder"
-    guard let records = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID) as? [[String: Any]] else { return desktopActive || dragging }
-    let location = CGPoint(x: point.x, y: screen.frame.maxY - point.y)
-    let ownPanel = surface?.windowNumber
-    let frontPID = front?.processIdentifier
-    let desktop = CGRect(origin: .zero, size: screen.frame.size).insetBy(dx: 48, dy: 48)
-    for row in records {
-      if let ownPanel, row[kCGWindowNumber as String] as? Int == ownPanel { continue }
-      guard let layer = row[kCGWindowLayer as String] as? Int else { continue }
-      // Include floating panels belonging to the active app, but not system overlays
-      // or a drag image following the pointer.
-      let foregroundPanel = !dragging && layer > 0 && frontPID != nil
-        && (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == frontPID
-      guard layer == 0 || foregroundPanel,
-        (row[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
-        let bounds = row[kCGWindowBounds as String] as? [String: Any],
-        let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary)
-      else { continue }
-      if rect.contains(location) { return false }
-      if !desktopActive && !dragging && desktop.intersects(rect) { return false }
-    }
-    return desktopActive || dragging || front != nil
+    let hit = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+    guard hit > 0, hit != surface?.windowNumber, let id = CGWindowID(exactly: hit),
+      let rows = CGWindowListCopyWindowInfo([.optionIncludingWindow, .excludeDesktopElements], id)
+        as? [[String: Any]],
+      let row = rows.first, let layer = row[kCGWindowLayer as String] as? Int
+    else { return true }
+    if layer < 0 || (row[kCGWindowAlpha as String] as? Double ?? 1) <= 0.01 { return true }
+    if layer == 0 { return false }
+    // A floating app panel covers the desktop. System overlays and drag images need not block it.
+    guard !dragging, let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+    else { return true }
+    return NSRunningApplication(processIdentifier: pid)?.activationPolicy != .regular
   }
 
   private func updateHoverReveal() {
-    guard usesHoverReveal, let surface else { return }
+    guard usesHoverReveal, let surface, let view = canvas,
+      let workspace = NSScreen.screens.first?.visibleFrame else { return }
     let point = NSEvent.mouseLocation
-    let inside = surface.frame.contains(point)
+    // An ordered-out window may retain a stale frame after the work area changes.
+    if view.workspaceSize != workspace.size { updateSurfaceFrame() }
+    let area = DesktopView.windowRect(for: view.interactiveListFrame, in: workspace)
+    let inside = area.contains(point)
     let buttons = NSEvent.pressedMouseButtons
     let board = NSPasteboard(name: .drag)
     if buttons == 0 { idleDragGeneration = board.changeCount }
@@ -352,8 +342,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       preview: canvas?.isPreviewing == true, menu: canvas?.trackingContextMenu == true,
       leftDown: buttons & 1 != 0, tracking: canvas?.trackingListGesture == true,
       receiving: canvas?.isReceivingFileDrag == true)
-    let shouldShow = hoverGate.visible(inside: inside, permitted: clear,
-      dragging: fileDrag && clear, holding: holding, point: point)
+    let shouldShow = hoverGate.visible(inside: inside, permitted: clear, holding: holding)
     guard shouldShow != surface.isVisible else { return }
     if shouldShow {
       updateSurfaceFrame()
@@ -366,14 +355,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   @objc private func setHoverReveal(_ sender: NSButton) {
-    applyHoverReveal(sender.state == .on)
-  }
-
-  @objc private func toggleHoverReveal() {
-    applyHoverReveal(!usesHoverReveal)
-  }
-
-  private func applyHoverReveal(_ enabled: Bool) {
+    let enabled = sender.state == .on
     guard folder != nil else { updateControls(); return }
     prefs.set(enabled, forKey: hoverRevealKey)
     hoverGate = HoverGate()
@@ -595,9 +577,6 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     menu.items.last?.state = list ? .off : .on
     entry(ui("列表视图", "List View"), #selector(showList), "list.bullet", canvas != nil, "2")
     menu.items.last?.state = list ? .on : .off
-    entry(ui("悬停显示列表", "Show List on Hover"), #selector(toggleHoverReveal),
-      "cursorarrow.rays", folder != nil)
-    menu.items.last?.state = usesHoverReveal ? .on : .off
     if list {
       entry(ui("不透明背景", "Opaque Background"), #selector(toggleListBackground), "rectangle.fill")
       menu.items.last?.state = canvas?.hasOpaqueListBackground == true ? .on : .off
