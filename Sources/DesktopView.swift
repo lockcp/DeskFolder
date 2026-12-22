@@ -38,7 +38,11 @@ private final class InboxBadge: NSView {
   private let handle = CALayer()
   private let front = CALayer()
   private let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-  private let raised = CATransform3DRotate(CATransform3DMakeTranslation(0, 8, 0), 0.20, 0, 0, 1)
+  // The badge uses AppKit's unflipped coordinates. A negative angle lifts the left end.
+  override var isFlipped: Bool { false }
+  private static let closedLid = CGRect(x: 13, y: 36, width: 34, height: 6)
+  private static let openAngle: CGFloat = -.pi / 7
+  private static let rotation = "transform.rotation.z"
 
   init(rect: NSRect) {
     super.init(frame: Self.frame(for: rect))
@@ -49,7 +53,10 @@ private final class InboxBadge: NSView {
     tile.cornerCurve = .continuous
     tile.borderWidth = 1
     tile.addSublayer(lid)
-    lid.frame = CGRect(x: 13, y: 36, width: 34, height: 6)
+    let closed = Self.closedLid
+    lid.bounds = CGRect(origin: .zero, size: closed.size)
+    lid.anchorPoint = CGPoint(x: 1, y: 1)
+    lid.position = CGPoint(x: closed.maxX, y: closed.maxY)
     lid.cornerRadius = 2
     tile.addSublayer(front)
     front.frame = CGRect(x: 16, y: 15, width: 28, height: 19)
@@ -80,18 +87,21 @@ private final class InboxBadge: NSView {
   }
 
   func setOpen(_ open: Bool, animated: Bool = true) {
-    let from = lid.presentation()?.transform ?? lid.transform
+    let visible = lid.presentation()?.transform ?? lid.transform
+    let from = atan2(visible.m12, visible.m11)
+    let to = open ? Self.openAngle : 0
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    lid.transform = open ? raised : CATransform3DIdentity
+    lid.removeAnimation(forKey: Self.rotation)
+    lid.transform = CATransform3DMakeRotation(to, 0, 0, 1)
     tile.borderColor = surfaceInk.withAlphaComponent(open ? 0.72 : 0.27).cgColor
-    if animated && !reduceMotion {
-      let motion = CABasicAnimation(keyPath: "transform")
-      motion.fromValue = NSValue(caTransform3D: from)
-      motion.toValue = NSValue(caTransform3D: lid.transform)
-      motion.duration = 0.15
+    if animated && !reduceMotion && abs(to - from) > 0.001 {
+      let motion = CABasicAnimation(keyPath: Self.rotation)
+      motion.fromValue = from
+      motion.toValue = to
+      motion.duration = 0.15 * Double(abs((to - from) / Self.openAngle))
       motion.timingFunction = CAMediaTimingFunction(name: .easeOut)
-      lid.add(motion, forKey: "lift")
+      lid.add(motion, forKey: Self.rotation)
     }
     CATransaction.commit()
   }
@@ -104,7 +114,8 @@ private final class InboxBadge: NSView {
       check.contentTintColor = surfaceInk
       addSubview(check)
     } else {
-      setOpen(true, animated: false)
+      // The receipt holds the same open angle until the icon has entered the box.
+      setOpen(false, animated: false)
       let file = CALayer()
       file.bounds = CGRect(x: 0, y: 0, width: 36, height: 36)
       file.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
@@ -128,7 +139,7 @@ private final class InboxBadge: NSView {
       animate(file, "position", NSValue(point: NSPoint(x: 20, y: 73)), NSValue(point: file.position), 0, 0.28)
       animate(file, "transform.scale", 1, 0.22, 0, 0.28)
       animate(file, "opacity", 1, 0, 0.21, 0.07)
-      animate(lid, "transform", NSValue(caTransform3D: raised), NSValue(caTransform3D: CATransform3DIdentity), 0.24, 0.14)
+      animate(lid, Self.rotation, Self.openAngle, 0, 0.24, 0.14)
       animate(tile, "transform.scale", 1, 0.58, 0.43, 0.19)
       animate(tile, "opacity", 1, 0, 0.43, 0.19)
     }
@@ -1702,6 +1713,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     super.layout()
     arrange()
     inboxBadge?.frame = InboxBadge.frame(for: inboxDropRect)
+    inboxReceipt?.frame = InboxBadge.frame(for: inboxDropRect)
     window?.invalidateCursorRects(for: self)
   }
   private func bounded(_ p: NSPoint) -> NSRect {
