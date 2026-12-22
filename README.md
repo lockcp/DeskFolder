@@ -1,5 +1,7 @@
 # DeskFolder
 
+[简体中文](README.md) · [English](README.en.md)
+
 把常用文件夹放在 Mac 桌面上，随手搜索、预览和整理文件。选一个本地目录，或选择群晖 Drive 等工具同步到本机的文件夹，就能从菜单栏切换到它。DeskFolder 保留原来的桌面路径和 iCloud 设置。
 
 ## 选择适合你的视图
