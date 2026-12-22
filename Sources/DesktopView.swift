@@ -234,7 +234,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   }
   @objc private func renameItem() {
     cancelPendingRename()
-    guard selection.count == 1, let u = chosen.first, editor == nil else { return }
+    guard selection.count == 1, let u = firstChosen, editor == nil else { return }
     DispatchQueue.main.async { [weak self] in
       guard let self = self, self.selection == [u], self.editor == nil else { return }
       self.showItem(u)
@@ -326,7 +326,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   }
   private func navigate(_ e: NSEvent) {
     guard !urls.isEmpty else { return }
-    let current = keyboardItem.flatMap { selection.contains($0) ? $0 : nil } ?? chosen.first
+    let current = keyboardItem.flatMap { selection.contains($0) ? $0 : nil } ?? firstChosen
     var target = urls[isListMode ? 0 : min(urls.count - 1, page * capacity)]
     if let current = current, let i = urls.firstIndex(of: current) {
       let forward = e.keyCode == 124 || e.keyCode == 125
@@ -632,7 +632,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       unfilteredURLs = urls
       searchField = field
       addSubview(field)
-      if !isListMode, let target = chosen.first { showItem(target) } else { arrange() }
+      if !isListMode, let target = firstChosen { showItem(target) } else { arrange() }
     }
     window?.makeKey()
     searchField?.selectText(nil)
@@ -650,7 +650,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     unfilteredURLs = []
     scrollY = originalScrollY
     page = originalPage
-    if let target = chosen.first { showItem(target) } else { arrange() }
+    if let target = firstChosen { showItem(target) } else { arrange() }
   }
 
   private func filteredURLs(_ query: String) -> [URL] {
@@ -666,8 +666,8 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     searchQuery = field.stringValue
     cancelPendingRename()
     urls = filteredURLs(searchQuery)
-    selection.formIntersection(urls)
-    keyboardItem = chosen.first
+    if !selection.isEmpty { selection.formIntersection(urls) }
+    keyboardItem = firstChosen
     anchor = keyboardItem
     scrollY = searchQuery.isEmpty ? originalScrollY : 0
     page = searchQuery.isEmpty ? originalPage : 0
@@ -1453,7 +1453,12 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   private var capacity: Int { rows * cols }
   private var pages: Int { max(1, (urls.count + capacity - 1) / capacity) }
   private var key: String { "IconPositions:" + (folder?.path ?? "") }
-  private var chosen: [URL] { urls.filter(selection.contains) }
+  private var firstChosen: URL? {
+    selection.isEmpty ? nil : urls.first(where: selection.contains)
+  }
+  private var chosen: [URL] {
+    selection.isEmpty ? [] : urls.filter(selection.contains)
+  }
   // Transfer a selected subtree once even when its visible children are selected too.
   private var transferSelection: [URL] {
     let entries = chosen
@@ -1639,7 +1644,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       unfilteredURLs = urls
       urls = filteredURLs(searchQuery)
     }
-    selection.formIntersection(urls)
+    if !selection.isEmpty { selection.formIntersection(urls) }
     arrange()
   }
   override func layout() {
@@ -1691,14 +1696,17 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       field.frame = NSRect(x: bounds.midX - width / 2, y: 10, width: width, height: 26)
     }
     let visible = urls.dropFirst(page * capacity).prefix(capacity)
-    var slots = (0..<capacity).map { i in
+    // Only manually placed icons can overlap another grid cell.
+    let useGrid = searchField != nil || positions.isEmpty
+    let rowCount = rows
+    let slotCount = useGrid ? visible.count : capacity
+    var slots = (0..<slotCount).map { i in
       bounded(
         NSPoint(
-          x: bounds.width - 10 - CGFloat(i / rows + 1) * cell.width,
-          y: 10 + iconSearchHeight + CGFloat(i % rows) * cell.height))
+          x: bounds.width - 10 - CGFloat(i / rowCount + 1) * cell.width,
+          y: 10 + iconSearchHeight + CGFloat(i % rowCount) * cell.height))
     }
-    // A temporary grid keeps filtered pages independent of the user's saved icon layout.
-    if searchField != nil {
+    if useGrid {
       for (url, slot) in zip(visible, slots) { rects[url] = slot }
       needsDisplay = true
       return
@@ -1714,15 +1722,19 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         slots.remove(at: i)
       }
     }
-    for url in visible where rects[url] == nil {
-      if let i = slots.firstIndex(where: { s in
-        !rects.values.contains(where: { $0.intersects(s.insetBy(dx: 8, dy: 8)) })
-      }) {
-        rects[url] = slots.remove(at: i)
-      } else if !slots.isEmpty {
-        rects[url] = slots.removeFirst()
+    // Preserve grid order, using obstructed slots only when the page is full.
+    var free = [NSRect]()
+    var obstructed = [NSRect]()
+    for slot in slots {
+      let interior = slot.insetBy(dx: 8, dy: 8)
+      if rects.values.contains(where: { $0.intersects(interior) }) {
+        obstructed.append(slot)
+      } else {
+        free.append(slot)
       }
     }
+    var available = (free + obstructed).makeIterator()
+    for url in visible where rects[url] == nil { rects[url] = available.next() }
     needsDisplay = true
   }
   private func icon(_ r: NSRect) -> NSRect {
@@ -2457,7 +2469,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   override func validRequestor(
     forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?
   ) -> Any? {
-    if returnType == nil, !chosen.isEmpty, let type = sendType,
+    if returnType == nil, firstChosen != nil, let type = sendType,
       DesktopView.serviceTypes.contains(type)
     {
       return self
@@ -2936,7 +2948,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
     let incoming = internalCut ? cutOrder : files(board)
     guard !incoming.isEmpty, generation == board.changeCount else { return }
-    let target = selection.count == 1 ? chosen.first.flatMap(directory) : nil
+    let target = selection.count == 1 ? firstChosen.flatMap(directory) : nil
     let destination: URL
     if let explicit = overrideDestination {
       destination = explicit
