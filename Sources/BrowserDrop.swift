@@ -13,9 +13,9 @@ enum BrowserDrop {
   enum Content {
     case files, browser, unsupported
 
-    func operation(_ mask: NSDragOperation) -> NSDragOperation {
+    func operation(_ mask: NSDragOperation, preferCopy: Bool = false) -> NSDragOperation {
       if case .unsupported = self { return [] }
-      if case .files = self, mask.contains(.move) { return .move }
+      if case .files = self, !preferCopy, mask.contains(.move) { return .move }
       return mask.contains(.copy) ? .copy : []
     }
   }

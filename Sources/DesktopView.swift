@@ -1923,14 +1923,18 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       return
     }
     if let u = pressed {
-      guard selection.contains(u), hypot(p.x - start.x, p.y - start.y) > 4 else { return }
-      let items = transferSelection.compactMap { url -> NSDraggingItem? in
+      guard activeFileDrag == nil, selection.contains(u), hypot(p.x - start.x, p.y - start.y) > 4
+      else { return }
+      let files = transferSelection.compactMap { url -> (URL, NSDraggingItem)? in
         guard let r = rects[url] ?? (isListMode ? rects[u] : nil) else { return nil }
         let d = NSDraggingItem(pasteboardWriter: url as NSURL)
         d.setDraggingFrame(icon(r), contents: fileIcon(url))
-        return d
+        return (url, d)
       }
-      if !items.isEmpty { beginDraggingSession(with: items, event: e, source: self) }
+      if !files.isEmpty {
+        activeFileDrag = (files.map(\.0), e.modifierFlags.contains(.option))
+        beginDraggingSession(with: files.map(\.1), event: e, source: self)
+      }
     } else if !isListMode {
       let r = NSRect(
         x: min(p.x, start.x), y: min(p.y, start.y), width: abs(p.x - start.x),
@@ -1998,14 +2002,23 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     rubber = nil
     needsDisplay = true
   }
+  private var activeFileDrag: (files: [URL], copyingOutside: Bool)?
   func draggingSession(
     _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
-  ) -> NSDragOperation { context == .withinApplication ? [.move, .copy] : .copy }
+  ) -> NSDragOperation {
+    guard let drag = activeFileDrag else { return [] }
+    // The outside mask can be cached per session. Capture Option before the drag starts.
+    if context == .outsideApplication { return drag.copyingOutside ? .copy : .move }
+    return [.move, .copy]
+  }
   func draggingSession(
     _ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
   ) {
+    activeFileDrag = nil
     pressed = nil
     clearDropTargets()
+    // Finder owns external file moves. Never remove a source from this callback.
+    if operation == .move { reload() }
   }
 
   private var inboxPath: String? { UserDefaults.standard.string(forKey: "DeskFolderInboxPath") }
@@ -2079,11 +2092,10 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
 
   @objc private func moveToInbox() {
     guard let path = inboxPath, let destination = checkedInbox(path) else { return }
-    collectSelection(in: destination)
+    collect(transferSelection, in: destination)
   }
 
-  private func collectSelection(in destination: URL) {
-    let sources = transferSelection
+  private func collect(_ sources: [URL], in destination: URL) {
     guard let first = sources.first else { return }
     let image = fileIcon(first)
     ops.move(sources, to: destination, didMoveAll: { [weak self] in
@@ -2122,8 +2134,10 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       guard isListMode, sender.draggingSource as? DesktopView !== self,
         UserDefaults.standard.bool(forKey: Self.wholeDesktopDropKey) else { return [] }
     }
-    if sender.draggingSource as? DesktopView === self { return .move }
-    return dropContent(sender).operation(sender.draggingSourceOperationMask)
+    let content: BrowserDrop.Content = sender.draggingSource as? DesktopView === self
+      ? .files : dropContent(sender)
+    return content.operation(
+      sender.draggingSourceOperationMask, preferCopy: NSEvent.modifierFlags.contains(.option))
   }
 
   private func receivesInInbox(_ sender: NSDraggingInfo, at point: NSPoint) -> Bool {
@@ -2166,7 +2180,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let point = dropPoint(sender)
     let inTray = !operation.isEmpty && receivesInInbox(sender, at: point)
     let target =
-      operation == .move && !inTray && sender.draggingSource as? DesktopView === self
+      !operation.isEmpty && !inTray && sender.draggingSource as? DesktopView === self
       ? eligibleFolder(at: point) : nil
     if target != targetFolder || overInbox != inTray {
       overInbox = inTray
@@ -2193,19 +2207,25 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       inbox = checked
     }
     if sender.draggingSource as? DesktopView === self {
+      guard let sources = activeFileDrag?.files, !sources.isEmpty else { return false }
+      if operation == .copy {
+        guard let target = inbox ?? eligibleFolder(at: p) ?? folder else { return false }
+        let image = inbox == nil ? nil : sources.first.map(fileIcon)
+        ops.copy(sources, to: target, didCopyAll: { [weak self] in
+          if let image { self?.showInboxReceipt(image) }
+        }, done: feedback("复制", count: sources.count))
+        return true
+      }
       if let inbox {
-        guard !transferSelection.isEmpty else { return false }
-        collectSelection(in: inbox)
+        collect(sources, in: inbox)
         return true
       }
       if let target = eligibleFolder(at: p) {
-        let sources = transferSelection
-        guard !sources.isEmpty else { return false }
         ops.move(sources, to: target, done: feedback("移动", count: sources.count))
         return true
       }
       if isListMode || searchField != nil { return false }
-      for u in chosen {
+      for u in sources {
         guard let r = rects[u] else { continue }
         let moved = bounded(NSPoint(x: r.minX + p.x - start.x, y: r.minY + p.y - start.y))
         positions[u.lastPathComponent] = [Double(moved.minX), Double(moved.minY)]
