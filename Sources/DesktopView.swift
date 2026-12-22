@@ -760,34 +760,29 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     f.dateFormat = "yyyy/MM/dd HH:mm"
     return f
   }()
-  private var panelValues =
-    UserDefaults.standard.array(forKey: "CanvasPanelRatios") as? [Double] ?? [0, 1, 1]
+  private static let panelBackupKey = "DeskFolderLastValidPanel"
+  private static func validPanel(_ v: [Double]) -> Bool {
+    guard (3...4).contains(v.count), v.allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }),
+      v[1] > 0, v[2] > 0 else { return false }
+    return v[0] + v[1] <= 1.000001 && (v.count == 3 || v[3] + v[2] <= 1.000001)
+  }
+  private var panelValues: [Double] = {
+    for key in [DesktopView.panelBackupKey, "CanvasPanelRatios"] {
+      if let v = UserDefaults.standard.array(forKey: key) as? [Double], DesktopView.validPanel(v) {
+        return v
+      }
+    }
+    return [0, 1, 1]
+  }()
   var workspaceSize: NSSize = .zero {
     didSet {
       guard workspaceSize != oldValue else { return }
       finishColumnResize()
-      if movingPanel {
-        stopMovingPanel()
-      } else if gestureWorkspace != nil {
-        finishPanelResize()
-      } else {
-        arrange()
-      }
+      if panelGesture != nil { cancelPanelGesture() } else { arrange() }
     }
   }
   var interactiveListFrame: NSRect {
-    liveResizeFrame ?? Self.restoredPanel(panelValues, within: listWorkspace)
-  }
-  private var actualPanelFrame: NSRect {
-    guard let frame = window?.frame, let workspace = NSScreen.screens.first?.visibleFrame else {
-      return interactiveListFrame
-    }
-    return Self.listRect(for: frame, in: workspace)
-  }
-  static func listRect(for frame: NSRect, in workspace: NSRect) -> NSRect {
-    NSRect(
-      x: frame.minX - workspace.minX, y: workspace.maxY - frame.maxY, width: frame.width,
-      height: frame.height)
+    panelGesture?.preview ?? Self.restoredPanel(panelValues, within: listWorkspace)
   }
   static func windowRect(for list: NSRect, in workspace: NSRect) -> NSRect {
     NSRect(
@@ -812,13 +807,11 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     lastInteractionFrame = (isListMode, area, bounds)
     notify()
   }
-  private var liveResizeFrame: NSRect?
-  private var gestureWorkspace: NSRect?
   private var listFrame: NSRect {
     NSRect(origin: .zero, size: interactiveListFrame.size)
   }
   static func restoredPanel(_ values: [Double], within area: NSRect) -> NSRect {
-    let v = values.count >= 3 && values.allSatisfy({ $0.isFinite }) ? values : [0, 1, 1]
+    let v = validPanel(values) ? values : [0, 1, 1]
     let width = min(area.width, max(520, (area.width * CGFloat(v[1])).rounded()))
     let height = min(area.height, max(144, (area.height * CGFloat(v[2])).rounded()))
     let x = min(area.width - width, max(0, (area.width * CGFloat(v[0])).rounded()))
@@ -844,41 +837,88 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       x: frame.minX + 5, y: listTop,
       width: max(1, frame.width - 10), height: listBodyHeight)
   }
-  private var movingPanel = false
-  private func dragPanel(to point: NSPoint) {
-    let area = gestureWorkspace ?? listWorkspace
-    let dx = point.x - start.x
-    let dy = point.y - start.y
-    guard hypot(dx, dy) > 2 || liveResizeFrame != nil else { return }
-    let x = min(area.maxX - resizeStart.width, max(area.minX, (resizeStart.minX + dx).rounded()))
-    let y = min(area.maxY - resizeStart.height, max(area.minY, (resizeStart.minY + dy).rounded()))
-    liveResizeFrame = NSRect(origin: NSPoint(x: x, y: y), size: resizeStart.size)
-    arrange()
+  // A panel drag is a transaction. Only a matching release may publish its preview.
+  private struct PanelGesture {
+    let original: NSRect
+    let area: NSRect
+    let screen: NSRect
+    let origin: NSPoint
+    let edge: PanelEdge?
+    var timestamp: TimeInterval
+    var preview: NSRect?
+
+    mutating func update(_ point: NSPoint, at time: TimeInterval, releasePointer: NSPoint?) -> Bool {
+      guard time.isFinite, time >= timestamp, point.x.isFinite, point.y.isFinite else { return false }
+      // The cursor confirms the release independently, even if a bad drag sample repeats.
+      // Never limit the distance from the start or the last sample of a fast drag.
+      if let live = releasePointer {
+        guard hypot(point.x - live.x, point.y - live.y) <= 96 else { return false }
+      }
+      timestamp = time
+      let delta = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+      if let edge {
+        preview = DesktopView.resizedPanel(from: original, within: area, delta: delta,
+          side: edge.side, top: edge.vertical < 0, bottom: edge.vertical > 0)
+      } else if hypot(delta.x, delta.y) > 2 || preview != nil {
+        let x = min(area.maxX - original.width, max(area.minX, (original.minX + delta.x).rounded()))
+        let y = min(area.maxY - original.height, max(area.minY, (original.minY + delta.y).rounded()))
+        preview = NSRect(origin: NSPoint(x: x, y: y), size: original.size)
+      }
+      return true
+    }
   }
-  private func stopMovingPanel() {
-    guard movingPanel else { return }
-    movingPanel = false
-    finishPanelResize()
+
+  private var panelGesture: PanelGesture?
+
+  private func beginPanelGesture(_ event: NSEvent, edge: PanelEdge?) {
+    guard let screen = NSScreen.screens.first, let window, event.window === window,
+      let point = event.cgEvent?.location, point.x.isFinite, point.y.isFinite,
+      screen.visibleFrame.size == workspaceSize else { return }
+    let local = window.convertPoint(toScreen: event.locationInWindow)
+    guard hypot(point.x - local.x, point.y - (screen.frame.maxY - local.y)) <= 4 else { return }
+    panelGesture = PanelGesture(original: interactiveListFrame, area: listWorkspace,
+      screen: screen.visibleFrame, origin: point, edge: edge,
+      timestamp: event.timestamp)
+    beginLayoutCursor(edge?.cursor ?? .closedHand)
     needsDisplay = true
   }
-  // CGEvent locations are global, positive down and timestamped with the event.
-  // Sampling the live mouse when this event is processed can use a later gesture.
-  private func screenPoint(for event: NSEvent) -> NSPoint {
-    if let point = event.cgEvent?.location { return point }
-    let point = window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
-    return NSPoint(x: point.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - point.y)
-  }
+
   private func trackPanel(_ event: NSEvent) {
-    let mouse = screenPoint(for: event)
-    let anchored = NSPoint(
-      x: start.x + mouse.x - screenDragStart.x, y: start.y + mouse.y - screenDragStart.y)
-    if movingPanel { dragPanel(to: anchored) } else { resizePanel(anchored) }
+    guard var gesture = panelGesture else { return }
+    let releasing = event.type == .leftMouseUp
+    guard let screen = NSScreen.screens.first, let window, event.window === window,
+      window.isVisible, gesture.screen == screen.visibleFrame, gesture.area == listWorkspace,
+      let point = event.cgEvent?.location else { cancelPanelGesture(); return }
+    var pointer: NSPoint?
+    if releasing {
+      guard gesture.preview != nil else { cancelPanelGesture(); return }
+      let live = NSEvent.mouseLocation
+      pointer = NSPoint(x: live.x, y: screen.frame.maxY - live.y)
+    }
+    guard gesture.update(point, at: event.timestamp, releasePointer: pointer)
+    else { cancelPanelGesture(); return }
+    if releasing {
+      if let frame = gesture.preview, frame != gesture.original {
+        let values = Self.panelRatios(frame, within: gesture.area)
+        if Self.validPanel(values) {
+          panelValues = values
+          saveLayout()
+        }
+      }
+      cancelPanelGesture()
+    } else {
+      panelGesture = gesture
+      arrange()
+    }
   }
-  private var screenDragStart = NSPoint.zero
-  private var resizeStart = NSRect.zero
-  private var resizeSide = 0
-  private var resizeBottom = false
-  private var resizeTop = false
+
+  func cancelPanelGesture() {
+    guard panelGesture != nil else { return }
+    panelGesture = nil
+    lastInteractionFrame = nil
+    endLayoutCursor()
+    arrange()
+  }
   private var headerClick = false
   private lazy var scroller: NSScroller = {
     let bar = ListScroller(frame: NSRect(x: 0, y: 0, width: listScrollBarWidth, height: 160))
@@ -1073,8 +1113,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   }
   @objc private func interruptLayoutGesture(_ note: Notification) {
     finishColumnResize()
-    stopMovingPanel()
-    if gestureWorkspace != nil { finishPanelResize() }
+    cancelPanelGesture()
   }
   private func endLayoutCursor() {
     guard let cursor = layoutCursor else { return }
@@ -1122,34 +1161,12 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       height: max(1, floor(workspaceSize.height - 20)))
   }
 
-  private func resizePanel(_ pointer: NSPoint) {
-    let delta = NSPoint(x: pointer.x - start.x, y: pointer.y - start.y)
-    liveResizeFrame = Self.resizedPanel(
-      from: resizeStart, within: gestureWorkspace ?? listWorkspace, delta: delta,
-      side: resizeSide, top: resizeTop, bottom: resizeBottom)
-    arrange()
-  }
-
-  private func finishPanelResize() {
-    if let frame = liveResizeFrame {
-      panelValues = Self.panelRatios(frame, within: gestureWorkspace ?? listWorkspace)
-      saveLayout()
-    }
-    liveResizeFrame = nil
-    gestureWorkspace = nil
-    resizeSide = 0
-    resizeBottom = false
-    resizeTop = false
-    arrange()
-    endLayoutCursor()
-  }
   @objc func toggleListMode() {
     endSearch()
     cancelPendingRename()
     endRename(false)
     finishColumnResize()
-    stopMovingPanel()
-    if gestureWorkspace != nil { finishPanelResize() }
+    cancelPanelGesture()
     isListMode.toggle()
     onViewModeChange?()
     if !isListMode, !parents.isEmpty, let root = rootFolder {
@@ -1252,7 +1269,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       perimeter.fill()
     }
     perimeter.addClip()
-    if panelHovered || resizeSide != 0 || resizeBottom || resizeTop {
+    if panelHovered || panelGesture?.edge != nil {
       NSColor.white.withAlphaComponent(0.28).setStroke()
       perimeter.stroke()
     }
@@ -1493,14 +1510,14 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let list, opaque, descending: Bool
     let sort: Int
     let size: CGFloat
-    let panel: [Double]
+    var panel: [Double]
     let order: [Int]
     let hidden: Set<Int>
     let weights: [CGFloat]
 
     var valid: Bool {
       (0..<5).contains(sort) && (40...94).contains(size)
-        && (3...4).contains(panel.count) && panel.allSatisfy { $0.isFinite }
+        && DesktopView.validPanel(panel)
         && order.sorted() == Array(0..<5) && hidden.count < 5 && hidden.isSubset(of: order)
         && weights.count == 5 && weights.allSatisfy { $0 > 0 && $0 <= 101 }
     }
@@ -1515,15 +1532,17 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       weights: columnWeights)
     guard layout.valid, let data = try? JSONEncoder().encode(layout) else { return }
     UserDefaults.standard.set(data, forKey: Self.sharedLayoutKey)
+    UserDefaults.standard.set(panelValues, forKey: Self.panelBackupKey)
   }
 
   private func restoreLayout(_ root: URL) {
     // On upgrade, migrate the last active desktop once. Icon coordinates remain per folder.
     func read(_ key: String) -> DesktopLayout? {
       guard let data = UserDefaults.standard.data(forKey: key),
-        let layout = try? JSONDecoder().decode(DesktopLayout.self, from: data), layout.valid
+        var layout = try? JSONDecoder().decode(DesktopLayout.self, from: data)
       else { return nil }
-      return layout
+      if !Self.validPanel(layout.panel) { layout.panel = panelValues }
+      return layout.valid ? layout : nil
     }
     let shared = read(Self.sharedLayoutKey)
     defer { if shared == nil { saveLayout() } }
@@ -1547,8 +1566,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
     expandedPaths.removeAll()
     finishColumnResize()
-    stopMovingPanel()
-    if gestureWorkspace != nil { finishPanelResize() }
+    cancelPanelGesture()
     if rootFolder == nil { restoreLayout(root) }
     rootFolder = root
     parents.removeAll()
@@ -1831,42 +1849,25 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   override func mouseDown(with e: NSEvent) {
     cancelPendingRename()
     // Record both endpoints of the drag in the same screen coordinate space.
-    let screenPointer = screenPoint(for: e)
-    if movingPanel { stopMovingPanel() }
-    if gestureWorkspace != nil { finishPanelResize() }
+    cancelPanelGesture()
     let localPointer = convert(e.locationInWindow, from: nil)
     focus()
     start = localPointer
-    screenDragStart = screenPointer
     finishColumnResize()
-    resizeSide = 0
-    resizeBottom = false
-    resizeTop = false
     headerClick = false
     pressed = nil
     rubber = nil
     headerSource = nil
     headerDestination = nil
     clearListSelectionOnClick = false
-    if isListMode {
-      resizeStart = actualPanelFrame
-      if let edge = edges.first(where: { $0.rect.contains(start) }) {
-        gestureWorkspace = listWorkspace
-        resizeSide = edge.side
-        resizeTop = edge.vertical < 0
-        resizeBottom = edge.vertical > 0
-        beginLayoutCursor(edge.cursor)
-        needsDisplay = true
-        return
-      }
+    if isListMode, let edge = edges.first(where: { $0.rect.contains(start) }) {
+      beginPanelGesture(e, edge: edge)
+      return
     }
     if handleCrumb(start, event: e) { return }
     if isListMode, listFrame.contains(start), start.y < headerBottom {
       if e.modifierFlags.contains(.option) {
-        gestureWorkspace = listWorkspace
-        movingPanel = true
-        beginLayoutCursor(.closedHand)
-        needsDisplay = true
+        beginPanelGesture(e, edge: nil)
         return
       }
       if beginColumnResize(at: start) { return }
@@ -1917,7 +1918,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   }
   override func pressureChange(with event: NSEvent) {
     guard event.stage == 2, let target = pressed,
-      editor == nil, gestureWorkspace == nil, resizingColumn == nil,
+      editor == nil, panelGesture == nil, resizingColumn == nil,
       item(convert(event.locationInWindow, from: nil)) == target
     else { return }
     cancelPendingRename()
@@ -1931,7 +1932,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     cancelPendingRename()
     clearListSelectionOnClick = false
     let p = convert(e.locationInWindow, from: nil)
-    if movingPanel || resizeSide != 0 || resizeBottom || resizeTop {
+    if panelGesture != nil {
       trackPanel(e)
       return
     }
@@ -1984,21 +1985,12 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       keyboardItem = nil
       clearListSelectionOnClick = false
     }
-    if gestureWorkspace != nil && liveResizeFrame != nil { trackPanel(e) }
-    if movingPanel {
-      stopMovingPanel()
+    if panelGesture != nil {
+      trackPanel(e)
       return
     }
     if resizingColumn != nil {
       finishColumnResize()
-      return
-    }
-    if resizeSide != 0 || resizeBottom || resizeTop {
-      finishPanelResize()
-      pressed = nil
-      rubber = nil
-      headerClick = false
-      needsDisplay = true
       return
     }
     if headerClick {
@@ -3205,6 +3197,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     case 49:
       if !e.isARepeat { toggleQuickLook() }
     case 53:
+      if panelGesture != nil { cancelPanelGesture(); return }
       if searchField != nil { endSearch(); return }
       checkCut()
       if cutGeneration != nil {

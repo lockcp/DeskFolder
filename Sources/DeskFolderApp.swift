@@ -193,6 +193,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   @objc private func screenChanged() {
+    canvas?.cancelPanelGesture()
     if surface == nil {
       refreshSurface()
       return
@@ -262,6 +263,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       updateSurfaceBackground()
     } else {
       canvas?.closeQuickLook()
+      canvas?.cancelPanelGesture()
       surface?.orderOut(nil)
     }
     refreshHoverReveal()
@@ -301,8 +303,10 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     let shouldShow = inside || keepListVisibleUntilPointerEnters || (surface.isVisible && interacting)
     guard shouldShow != surface.isVisible else { return }
     if shouldShow {
+      updateSurfaceFrame()
       surface.orderFrontRegardless()
     } else {
+      canvas?.cancelPanelGesture()
       surface.orderOut(nil)
     }
     updateVisibilityControls()
@@ -713,11 +717,13 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   func applicationDidBecomeActive(_ notification: Notification) {
+    updateSurfaceFrame()
     surface?.completeFocusRequest()
     if settings?.isVisible == true { updateControls() }
   }
 
   func applicationWillResignActive(_ notification: Notification) {
+    canvas?.cancelPanelGesture()
     if shortcutMonitor != nil { finishShortcutRecording() }
   }
 
