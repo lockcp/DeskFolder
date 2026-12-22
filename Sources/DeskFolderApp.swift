@@ -297,6 +297,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     if inside { keepListVisibleUntilPointerEnters = false }
     let interacting = surface.attachedSheet != nil || NSApp.modalWindow != nil
       || NSEvent.pressedMouseButtons != 0 || canvas?.isReceivingFileDrag == true
+      || canvas?.isPreviewing == true
     let shouldShow = inside || keepListVisibleUntilPointerEnters || (surface.isVisible && interacting)
     guard shouldShow != surface.isVisible else { return }
     if shouldShow {

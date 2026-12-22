@@ -372,21 +372,23 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         }
       }
     }
-    if e.modifierFlags.contains(.shift), let a = anchor ?? current, let ai = urls.firstIndex(of: a),
-      let ti = urls.firstIndex(of: target)
-    {
-      anchor = a
-      if isListMode {
-        selection = Set(urls[min(ai, ti)...max(ai, ti)])
-      } else {
-        selection.insert(target)
-      }
+    if e.modifierFlags.contains(.shift), let first = anchor ?? current {
+      selectRange(from: first, through: target)
     } else {
       anchor = target
       selection = [target]
     }
     keyboardItem = target
     showItem(target)
+  }
+  private func selectRange(from first: URL, through last: URL) {
+    guard let start = urls.firstIndex(of: first), let end = urls.firstIndex(of: last) else {
+      anchor = last
+      selection = [last]
+      return
+    }
+    anchor = first
+    selection = Set(urls[min(start, end)...max(start, end)])
   }
   private let ops = FileOperations()
   private var folder: URL?
@@ -1438,7 +1440,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   // Transfer a selected subtree once even when its visible children are selected too.
   private var transferSelection: [URL] {
     let entries = chosen
-    guard isListMode, entries.count > 1 else { return entries }
+    guard entries.count > 1 else { return entries }
     let paths = Set(entries.map { $0.path })
     return entries.filter { u in
       var cursor = u.deletingLastPathComponent()
@@ -1770,7 +1772,14 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       (state.label as NSString).draw(in: badge.insetBy(dx: 6, dy: 12), withAttributes: attrs)
     }
     if (!isListMode && pages > 1) || failed {
-      let s = failed ? "无法访问文件夹 · 请从菜单栏重新选择" : "第 \(page+1) / \(pages) 页 · Page Up / Down 翻页"
+      let s: String
+      if failed {
+        s = "无法访问文件夹 · 请从菜单栏重新选择"
+      } else if selection.count > rects.keys.lazy.filter(selection.contains).count {
+        s = "第 \(page + 1) / \(pages) 页 · 已选择 \(selection.count.formatted(.number)) 项（含其他页）"
+      } else {
+        s = "第 \(page + 1) / \(pages) 页 · Page Up / Down 翻页"
+      }
       (s as NSString).draw(
         in: NSRect(
           x: overlayArea.midX - 170, y: isListMode ? listContent.maxY - 22 : canvasHeight - 22,
@@ -1864,12 +1873,8 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       }
       if e.modifierFlags.contains(.command) {
         selection.formSymmetricDifference([u])
-      } else if isListMode, e.modifierFlags.contains(.shift), let a = anchor,
-        let begin = urls.firstIndex(of: a), let end = urls.firstIndex(of: u)
-      {
-        selection = Set(urls[min(begin, end)...max(begin, end)])
       } else if e.modifierFlags.contains(.shift) {
-        selection.insert(u)
+        selectRange(from: anchor ?? u, through: u)
       } else if !selection.contains(u) {
         selection = [u]
       }
@@ -1919,17 +1924,20 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       return
     }
     if let u = pressed {
-      guard activeFileDrag == nil, selection.contains(u), hypot(p.x - start.x, p.y - start.y) > 4
+      guard activeFileDrag == nil, selection.contains(u), let origin = rects[u],
+        hypot(p.x - start.x, p.y - start.y) > 4
       else { return }
-      let files = transferSelection.compactMap { url -> (URL, NSDraggingItem)? in
-        guard let r = rects[url] ?? (isListMode ? rects[u] : nil) else { return nil }
-        let d = NSDraggingItem(pasteboardWriter: url as NSURL)
-        d.setDraggingFrame(icon(r), contents: fileIcon(url))
-        return (url, d)
-      }
+      let files = transferSelection
       if !files.isEmpty {
-        activeFileDrag = (files.map(\.0), e.modifierFlags.contains(.option))
-        beginDraggingSession(with: files.map(\.1), event: e, source: self)
+        let items = files.map { url in
+          let draggingItem = NSDraggingItem(pasteboardWriter: url as NSURL)
+          let visible = rects[url]
+          draggingItem.setDraggingFrame(icon(visible ?? origin),
+            contents: visible == nil ? nil : fileIcon(url))
+          return draggingItem
+        }
+        activeFileDrag = (files, e.modifierFlags.contains(.option))
+        beginDraggingSession(with: items, event: e, source: self)
       }
     } else if !isListMode {
       let r = NSRect(
@@ -2456,6 +2464,11 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   private var previewIndex = 0
   private var previewKeyMonitor: Any?
   var canSupplyQuickLook: Bool { !previewURLs.isEmpty }
+  var isPreviewing: Bool {
+    guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared()
+    else { return false }
+    return panel.isVisible && panel.dataSource === self
+  }
 
   @discardableResult
   func closeQuickLook() -> Bool {
@@ -3030,8 +3043,12 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       do {
         try FileManager.default.createDirectory(at: u, withIntermediateDirectories: false)
         reload()
-        selection = [u]
-        needsDisplay = true
+        if let item = urls.first(where: { $0.path == u.path }) {
+          selection = [item]
+          keyboardItem = item
+          anchor = item
+          showItem(item)
+        }
         return
       } catch CocoaError.fileWriteFileExists { continue } catch {
         NSApp.presentError(error)
@@ -3123,7 +3140,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     case "x" where e.modifierFlags.contains(.shift): moveToFolder()
     case "v": if e.modifierFlags.contains(.option) { moveClipboard() } else { pasteItems() }
     case "a":
-      selection = isListMode ? Set(urls) : Set(rects.keys)
+      selection = Set(urls)
       needsDisplay = true
     case "o": openItems()
     case "r": reload()
@@ -3159,7 +3176,6 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         scrollY += CGFloat(step) * listContent.height
       } else {
         page = min(pages - 1, max(0, page + step))
-        selection = []
       }
       arrange()
     default: super.keyDown(with: e)
