@@ -1796,10 +1796,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
   }
   func focus() {
-    guard let window, window.isVisible else { return }
-    NSApp.activate(ignoringOtherApps: true)
-    window.makeKey()
-    window.makeFirstResponder(self)
+    (window as? DesktopSurface)?.focusCanvas()
   }
   override func mouseDown(with e: NSEvent) {
     cancelPendingRename()
@@ -3050,7 +3047,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     focus()
     toggleSearch()
   }
-  private func handleSearchKey(_ event: NSEvent) -> Bool {
+  func handleSearchKey(_ event: NSEvent) -> Bool {
     let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
     guard modifiers == (isListMode ? .command : .control),
       event.charactersIgnoringModifiers?.lowercased() == "f" || event.keyCode == 3,

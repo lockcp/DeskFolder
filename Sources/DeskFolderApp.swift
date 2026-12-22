@@ -3,9 +3,50 @@ import ApplicationServices
 import Quartz
 import ServiceManagement
 
-private final class DesktopSurface: NSWindow {
+final class DesktopSurface: NSWindow {
+  private var focusRequestTime: TimeInterval?
   override var canBecomeMain: Bool { true }
   override var canBecomeKey: Bool { true }
+
+  func focusCanvas() {
+    guard isVisible, let canvas = contentView as? DesktopView else { return }
+    makeFirstResponder(canvas)
+    if NSApp.isActive {
+      focusRequestTime = nil
+      makeKeyAndOrderFront(nil)
+      return
+    }
+    focusRequestTime = ProcessInfo.processInfo.systemUptime
+    makeKeyAndOrderFront(nil)
+    if #available(macOS 14.0, *) {
+      NSApp.activate()
+    } else {
+      NSApp.activate(ignoringOtherApps: true)
+    }
+  }
+
+  func completeFocusRequest() {
+    guard let requested = focusRequestTime else { return }
+    focusRequestTime = nil
+    guard isVisible, NSApp.isActive, NSApp.modalWindow == nil,
+      ProcessInfo.processInfo.systemUptime - requested < 1
+    else { return }
+    makeKeyAndOrderFront(nil)
+  }
+
+  override func sendEvent(_ event: NSEvent) {
+    if let canvas = contentView as? DesktopView, !canvas.isListMode, attachedSheet == nil {
+      switch event.type {
+      case .leftMouseDown, .rightMouseDown:
+        if !isKeyWindow || !NSApp.isActive { focusCanvas() }
+      case .keyDown:
+        if isKeyWindow, NSApp.isActive, canvas.handleSearchKey(event) { return }
+      default:
+        break
+      }
+    }
+    super.sendEvent(event)
+  }
 
   // Keep the controller in the main window chain while Quick Look owns key focus.
   override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
@@ -45,7 +86,6 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var bar: NSStatusItem!
   private var surface: DesktopSurface?
   private lazy var canvas: DesktopView? = DesktopView(frame: .zero)
-  private var iconSearchHotKey: IconSearchHotKey?
   private var inboxSurfaces: [InboxSurface] = []
   private var inboxMonitors: [Any] = []
   private var inboxDragTimer: Timer?
@@ -165,6 +205,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         view.workspaceSize = frame.size
         panel.delegate = self
         panel.contentView = view
+        panel.initialFirstResponder = view
         panel.registerForDraggedTypes(DesktopView.dropTypes)
         surface = panel
         canvas = view
@@ -172,11 +213,12 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         view.onViewModeChange = { [weak self] in
           self?.refreshInboxSurfaces()
           self?.canvas?.refreshFinderCut()
-          self?.refreshIconSearchHotKey()
+          self?.updateSurfaceBackground()
         }
       }
       canvas?.setFolder(folder)
       updateSurfaceFrame()
+      updateSurfaceBackground()
       surface?.orderFrontRegardless()
     } else {
       canvas?.closeQuickLook()
@@ -184,7 +226,6 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
     refreshInboxSurfaces()
     canvas?.refreshFinderCut()
-    refreshIconSearchHotKey()
     updateControls()
   }
 
@@ -192,14 +233,10 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     !hidden && surface?.isVisible == true && canvas?.isListMode == false
   }
 
-  private func refreshIconSearchHotKey() {
-    guard iconSearchAvailable else {
-      iconSearchHotKey = nil
-      return
-    }
-    if iconSearchHotKey == nil {
-      iconSearchHotKey = IconSearchHotKey { [weak self] in self?.toggleIconSearch() }
-    }
+  private func updateSurfaceBackground() {
+    guard let surface, let canvas else { return }
+    // Keep unpainted icon-mode pixels eligible for desktop mouse events.
+    surface.backgroundColor = canvas.isListMode ? .clear : NSColor.black.withAlphaComponent(0.004)
   }
 
   @objc private func toggleIconSearch() {
@@ -372,9 +409,6 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       menu.items.last?.state = canvas?.hasOpaqueListBackground == true ? .on : .off
     } else if iconSearchAvailable {
       entry("搜索桌面图标", #selector(toggleIconSearch), "magnifyingglass")
-      if iconSearchHotKey == nil {
-        entry("⌃F 无法注册，请用上方菜单搜索", nil, "exclamationmark.circle")
-      }
     }
     menu.addItem(.separator())
     entry("设置…", #selector(showSettings), "gearshape", true, ",")
@@ -563,6 +597,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   func applicationDidBecomeActive(_ notification: Notification) {
+    surface?.completeFocusRequest()
     if settings?.isVisible == true { updateControls() }
   }
 
@@ -659,10 +694,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     return true
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-  func applicationWillTerminate(_ notification: Notification) {
-    iconSearchHotKey = nil
-    resetInboxSurfaces()
-  }
+  func applicationWillTerminate(_ notification: Notification) { resetInboxSurfaces() }
   @objc private func quit() { NSApp.terminate(nil) }
 }
 
