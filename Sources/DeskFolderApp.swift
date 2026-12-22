@@ -84,7 +84,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var bar: NSStatusItem!
   private var surface: DesktopSurface?
   private lazy var canvas: DesktopView? = DesktopView(frame: .zero)
-  private var iconSearchKeyMonitor: Any?
+  private var searchKeyMonitor: Any?
   private var inboxSurfaces: [InboxSurface] = []
   private var inboxMonitors: [Any] = []
   private var inboxDragTimer: Timer?
@@ -102,11 +102,20 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private let shortcutKey = "DeskFolderDesktopVisibilityShortcut"
   private var visibilityShortcut: DesktopVisibilityShortcut?
   private var visibilityHotKey: DesktopVisibilityHotKey?
+  private let searchShortcutKey = "DeskFolderSearchShortcut"
+  private var searchShortcut: DesktopVisibilityShortcut? = .defaultSearch
+  private enum ShortcutKind { case visibility, search }
+  private var recordingShortcut: ShortcutKind?
   private var shortcutMonitor: Any?
   private var shortcutStatusMessage = ""
+  private var searchShortcutStatusMessage = ""
   private let recordShortcut = NSButton(title: "录制快捷键…", target: nil, action: nil)
   private let clearShortcut = NSButton(title: "清除", target: nil, action: nil)
   private let shortcutStatus = NSTextField(labelWithString: "")
+  private let recordSearchShortcut = NSButton(title: "录制快捷键…", target: nil, action: nil)
+  private let clearSearchShortcut = NSButton(title: "清除", target: nil, action: nil)
+  private let resetSearchShortcut = NSButton(title: "恢复默认", target: nil, action: nil)
+  private let searchShortcutStatus = NSTextField(labelWithString: "")
   private let pathLabel = NSTextField(labelWithString: "")
   private let visibility = NSButton(title: "显示桌面", target: nil, action: nil)
   private let openButton = NSButton(title: "在访达中打开", target: nil, action: nil)
@@ -138,9 +147,9 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     menu.delegate = self
     menu.autoenablesItems = false
     bar.menu = menu
-    iconSearchKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-      guard let self, self.shouldHandleIconSearchKey(event) else { return event }
-      if !event.isARepeat { self.toggleIconSearch(nil) }
+    searchKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      guard let self, self.shouldHandleSearchKey(event) else { return event }
+      if !event.isARepeat { self.toggleDesktopSearch(nil) }
       return nil
     }
     NotificationCenter.default.addObserver(
@@ -163,6 +172,11 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       visibilityHotKey = registerVisibilityHotKey(shortcut)
       if visibilityHotKey == nil { shortcutStatusMessage = "快捷键不可用，请重新录制。" }
     }
+    if let data = prefs.data(forKey: searchShortcutKey) {
+      let saved = try? JSONDecoder().decode(DesktopVisibilityShortcut.self, from: data)
+      searchShortcut = data.isEmpty ? nil : (saved.flatMap { $0.isValid ? $0 : nil } ?? .defaultSearch)
+    }
+    updateSearchShortcut()
     refreshSurface()
     if folder == nil { showSettings() }
   }
@@ -300,8 +314,8 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     updateVisibilityControls()
   }
 
-  private var iconSearchAvailable: Bool {
-    !hidden && surface?.isVisible == true && canvas?.isListMode == false
+  private var desktopSearchAvailable: Bool {
+    !hidden && surface?.isVisible == true
   }
 
   private func updateSurfaceBackground() {
@@ -310,20 +324,20 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     surface.backgroundColor = canvas.isListMode ? .clear : NSColor.black.withAlphaComponent(0.004)
   }
 
-  @objc private func toggleIconSearch(_ sender: NSMenuItem?) {
-    guard iconSearchAvailable, NSApp.modalWindow == nil, surface?.attachedSheet == nil else { return }
+  @objc private func toggleDesktopSearch(_ sender: NSMenuItem?) {
+    guard desktopSearchAvailable, NSApp.modalWindow == nil, surface?.attachedSheet == nil else { return }
     if sender != nil, let event = NSApp.currentEvent, event.type == .keyDown,
-      DesktopView.isSearchShortcut(event)
+      canvas?.searchShortcut?.matches(event) == true
     {
-      guard shouldHandleIconSearchKey(event), !event.isARepeat else { return }
+      guard shouldHandleSearchKey(event), !event.isARepeat else { return }
     }
-    canvas?.toggleIconSearch()
+    canvas?.toggleDesktopSearch()
   }
 
-  private func shouldHandleIconSearchKey(_ event: NSEvent) -> Bool {
-    guard iconSearchAvailable, NSApp.isActive, NSApp.modalWindow == nil,
-      let surface, surface.attachedSheet == nil, DesktopView.isSearchShortcut(event),
-      canvas?.allowsIconSearchKeyboardInput == true
+  private func shouldHandleSearchKey(_ event: NSEvent) -> Bool {
+    guard desktopSearchAvailable, NSApp.isActive, NSApp.modalWindow == nil,
+      let surface, surface.attachedSheet == nil, let canvas,
+      canvas.searchShortcut?.matches(event) == true, canvas.allowsSearchKeyboardInput
     else { return false }
     if let keyWindow = NSApp.keyWindow, keyWindow !== surface { return false }
     if let source = event.window { return source === surface }
@@ -500,9 +514,10 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     if list {
       entry("不透明背景", #selector(toggleListBackground), "rectangle.fill")
       menu.items.last?.state = canvas?.hasOpaqueListBackground == true ? .on : .off
-    } else if iconSearchAvailable {
-      entry("搜索桌面图标", #selector(toggleIconSearch(_:)), "magnifyingglass", true, "f")
-      menu.items.last?.keyEquivalentModifierMask = .command
+    }
+    if desktopSearchAvailable {
+      entry(list ? "搜索当前列表" : "搜索桌面图标", #selector(toggleDesktopSearch(_:)), "magnifyingglass")
+      if let item = menu.items.last { canvas?.searchShortcut?.configureMenuItem(item) }
     }
     menu.addItem(.separator())
     entry("设置…", #selector(showSettings), "gearshape", true, ",")
@@ -719,45 +734,62 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   private func updateShortcutControls() {
-    if shortcutMonitor != nil {
-      recordShortcut.title = "取消录制"
-      shortcutStatus.stringValue = shortcutStatusMessage.isEmpty
-        ? "按组合键，或按 Esc 取消。" : shortcutStatusMessage
-    } else {
-      recordShortcut.title = "录制快捷键…"
-      let title = visibilityShortcut?.label ?? "未设置"
-      shortcutStatus.stringValue = shortcutStatusMessage.isEmpty
-        ? title : title + " · " + shortcutStatusMessage
+    func updateRow(
+      _ kind: ShortcutKind, _ button: NSButton, _ status: NSTextField,
+      shortcut: DesktopVisibilityShortcut?, message: String
+    ) {
+      let recording = recordingShortcut == kind
+      button.title = recording ? "取消录制" : "录制快捷键…"
+      let title = shortcut?.label ?? "未设置"
+      if recording {
+        status.stringValue = message.isEmpty ? "按组合键，或按 Esc 取消。" : message
+      } else {
+        status.stringValue = message.isEmpty ? title : title + " · " + message
+      }
+      status.toolTip = status.stringValue
     }
-    shortcutStatus.toolTip = shortcutStatus.stringValue
+    updateRow(.visibility, recordShortcut, shortcutStatus,
+      shortcut: visibilityShortcut, message: shortcutStatusMessage)
+    let startupConflict = searchShortcut?.conflicts(with: visibilityShortcut) == true
+    updateRow(.search, recordSearchShortcut, searchShortcutStatus,
+      shortcut: searchShortcut, message: startupConflict && searchShortcutStatusMessage.isEmpty
+      ? "与显示或隐藏快捷键冲突。" : searchShortcutStatusMessage)
     clearShortcut.isEnabled = visibilityShortcut != nil
+    clearSearchShortcut.isEnabled = searchShortcut != nil
   }
 
-  @objc private func beginShortcutRecording() {
-    if shortcutMonitor != nil {
-      shortcutStatusMessage = ""
+  private func setShortcutMessage(_ message: String, for kind: ShortcutKind) {
+    if kind == .visibility { shortcutStatusMessage = message }
+    else { searchShortcutStatusMessage = message }
+  }
+
+  @objc private func beginShortcutRecording(_ sender: NSButton) {
+    let kind: ShortcutKind = sender === recordSearchShortcut ? .search : .visibility
+    if let previous = recordingShortcut {
+      setShortcutMessage("", for: previous)
       finishShortcutRecording()
-      return
+      if previous == kind { return }
     }
-    shortcutStatusMessage = ""
+    setShortcutMessage("", for: kind)
+    recordingShortcut = kind
     visibilityHotKey = nil
     shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
       guard let self, let settings = self.settings, event.window === settings else { return event }
       if !event.isARepeat {
         if event.keyCode == 53 {
-          self.shortcutStatusMessage = ""
+          self.setShortcutMessage("", for: kind)
           self.finishShortcutRecording()
         } else if let shortcut = DesktopVisibilityShortcut(event: event) {
           self.finishShortcutRecording(with: shortcut)
         } else {
-          self.shortcutStatusMessage = "请使用包含 ⌘、⌃ 或 ⌥ 的组合键。"
+          self.setShortcutMessage("请使用包含 ⌘、⌃ 或 ⌥ 的组合键。", for: kind)
           self.updateShortcutControls()
         }
       }
       return nil
     }
     if shortcutMonitor == nil {
-      shortcutStatusMessage = "无法开始录制。"
+      setShortcutMessage("无法开始录制。", for: kind)
       finishShortcutRecording()
     }
     updateShortcutControls()
@@ -766,8 +798,17 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private func finishShortcutRecording(with shortcut: DesktopVisibilityShortcut? = nil) {
     if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
     shortcutMonitor = nil
-    if let shortcut {
-      if let registered = registerVisibilityHotKey(shortcut),
+    let kind = recordingShortcut
+    recordingShortcut = nil
+    if let shortcut, let kind {
+      let other = kind == .visibility ? searchShortcut : visibilityShortcut
+      if shortcut.conflicts(with: other) {
+        setShortcutMessage(kind == .visibility ? "与搜索快捷键冲突。" : "与显示或隐藏快捷键冲突。", for: kind)
+      } else if shortcut.conflictsWithDesktopCommand {
+        setShortcutMessage("此组合键已用于文件操作或其他命令。", for: kind)
+      } else if kind == .search {
+        storeSearchShortcut(shortcut)
+      } else if let registered = registerVisibilityHotKey(shortcut),
         let data = try? JSONEncoder().encode(shortcut)
       {
         visibilityShortcut = shortcut
@@ -782,16 +823,53 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       visibilityHotKey = registerVisibilityHotKey(visibilityShortcut)
       if visibilityHotKey == nil { shortcutStatusMessage = "快捷键不可用，请重新录制。" }
     }
+    updateSearchShortcut()
     updateShortcutControls()
   }
 
   @objc private func removeVisibilityShortcut() {
     if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
     shortcutMonitor = nil
+    recordingShortcut = nil
     visibilityShortcut = nil
     visibilityHotKey = nil
     shortcutStatusMessage = ""
     prefs.removeObject(forKey: shortcutKey)
+    updateSearchShortcut()
+    updateShortcutControls()
+  }
+
+  private func updateSearchShortcut() {
+    let conflicts = searchShortcut?.conflicts(with: visibilityShortcut) == true
+    canvas?.searchShortcut = conflicts ? nil : searchShortcut
+  }
+
+  private func storeSearchShortcut(_ shortcut: DesktopVisibilityShortcut?) {
+    if let shortcut {
+      guard let data = try? JSONEncoder().encode(shortcut) else { return }
+      prefs.set(data, forKey: searchShortcutKey)
+    } else {
+      prefs.set(Data(), forKey: searchShortcutKey)
+    }
+    searchShortcut = shortcut
+    searchShortcutStatusMessage = ""
+    updateSearchShortcut()
+  }
+
+  @objc private func removeSearchShortcut() {
+    if recordingShortcut != nil { finishShortcutRecording() }
+    storeSearchShortcut(nil)
+    updateShortcutControls()
+  }
+
+  @objc private func restoreSearchShortcut() {
+    if recordingShortcut != nil { finishShortcutRecording() }
+    let shortcut = DesktopVisibilityShortcut.defaultSearch
+    if shortcut.conflicts(with: visibilityShortcut) {
+      searchShortcutStatusMessage = "默认 ⌘F 与显示或隐藏快捷键冲突。"
+    } else {
+      storeSearchShortcut(shortcut)
+    }
     updateShortcutControls()
   }
 
@@ -818,7 +896,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   @objc private func showSettings() {
     if settings == nil {
       let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 444, height: 471),
+        contentRect: NSRect(x: 0, y: 0, width: 444, height: 551),
         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
       window.title =
         appName + " "
@@ -870,7 +948,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       let shortcutLabel = NSTextField(labelWithString: "显示或隐藏桌面的快捷键")
       shortcutLabel.frame = NSRect(x: 24, y: 115, width: 395, height: 19)
       recordShortcut.target = self
-      recordShortcut.action = #selector(beginShortcutRecording)
+      recordShortcut.action = #selector(beginShortcutRecording(_:))
       recordShortcut.frame = NSRect(x: 17, y: 79, width: 140, height: 34)
       clearShortcut.target = self
       clearShortcut.action = #selector(removeVisibilityShortcut)
@@ -879,6 +957,24 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       shortcutStatus.textColor = .secondaryLabelColor
       shortcutStatus.lineBreakMode = .byTruncatingTail
       shortcutStatus.frame = NSRect(x: 24, y: 59, width: 395, height: 20)
+      let searchShortcutLabel = NSTextField(labelWithString: "搜索快捷键（图标和列表通用）")
+      searchShortcutLabel.frame = NSRect(x: 24, y: 112, width: 395, height: 19)
+      recordSearchShortcut.target = self
+      recordSearchShortcut.action = #selector(beginShortcutRecording(_:))
+      recordSearchShortcut.frame = NSRect(x: 17, y: 76, width: 140, height: 34)
+      clearSearchShortcut.target = self
+      clearSearchShortcut.action = #selector(removeSearchShortcut)
+      clearSearchShortcut.frame = NSRect(x: 157, y: 76, width: 70, height: 34)
+      resetSearchShortcut.target = self
+      resetSearchShortcut.action = #selector(restoreSearchShortcut)
+      resetSearchShortcut.frame = NSRect(x: 227, y: 76, width: 95, height: 34)
+      searchShortcutStatus.font = .systemFont(ofSize: 12)
+      searchShortcutStatus.textColor = .secondaryLabelColor
+      searchShortcutStatus.lineBreakMode = .byTruncatingTail
+      searchShortcutStatus.frame = NSRect(x: 24, y: 56, width: 395, height: 20)
+      for control in [title, chooseButton, pathLabel, desktopDrops, hint, dropPath, chooseDrop,
+        resetDropPath, finderMove, finderStatus, login, hoverReveal, shortcutLabel, recordShortcut,
+        clearShortcut, shortcutStatus] as [NSView] { control.frame.origin.y += 80 }
       openButton.target = self
       openButton.action = #selector(open)
       openButton.frame = NSRect(x: 17, y: 17, width: 138, height: 34)
@@ -888,7 +984,8 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       visibility.keyEquivalent = "\r"
       for view in [title, chooseButton, pathLabel, desktopDrops, hint, dropPath, chooseDrop,
         resetDropPath, finderMove, finderStatus, login, hoverReveal, shortcutLabel, recordShortcut,
-        clearShortcut, shortcutStatus, openButton, visibility] as [NSView]
+        clearShortcut, shortcutStatus, searchShortcutLabel, recordSearchShortcut, clearSearchShortcut,
+        resetSearchShortcut, searchShortcutStatus, openButton, visibility] as [NSView]
       {
         window.contentView?.addSubview(view)
       }
@@ -908,8 +1005,8 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
   func applicationWillTerminate(_ notification: Notification) {
-    if let iconSearchKeyMonitor { NSEvent.removeMonitor(iconSearchKeyMonitor) }
-    iconSearchKeyMonitor = nil
+    if let searchKeyMonitor { NSEvent.removeMonitor(searchKeyMonitor) }
+    searchKeyMonitor = nil
     if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
     shortcutMonitor = nil
     visibilityHotKey = nil
