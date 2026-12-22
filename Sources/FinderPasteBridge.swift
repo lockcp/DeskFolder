@@ -31,15 +31,15 @@ final class FinderPasteBridge {
     NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder"
   }
 
-  func cancelPendingCopy(suppressListPaste: Bool = false) {
-    if suppressListPaste, let copyBaseline { unconfirmedBaseline = copyBaseline }
-    if !suppressListPaste { unconfirmedBaseline = nil }
+  func cancelPendingCopy(suppressDesktopPaste: Bool = false) {
+    if suppressDesktopPaste, let copyBaseline { unconfirmedBaseline = copyBaseline }
+    if !suppressDesktopPaste { unconfirmedBaseline = nil }
     request = nil
     copyBaseline = nil
     pasteAfterCopy = false
   }
 
-  func blocksListPaste(generation: Int) -> Bool {
+  func blocksDesktopPaste(generation: Int) -> Bool {
     guard let baseline = copyBaseline ?? unconfirmedBaseline else { return false }
     return generation == baseline || generation == (baseline &+ 1)
   }
@@ -191,7 +191,7 @@ final class FinderPasteBridge {
     DispatchQueue.main.async { [weak self] in
       guard let self, self.request == id else { return }
       guard self.isFrontmost, Self.enabled else {
-        self.cancelPendingCopy(suppressListPaste: true)
+        self.cancelPendingCopy(suppressDesktopPaste: true)
         return
       }
       switch self.focus() {
@@ -205,13 +205,13 @@ final class FinderPasteBridge {
       case .files: break
       }
       guard self.canCut(), NSPasteboard.general.changeCount == generation else {
-        self.cancelPendingCopy(suppressListPaste: true)
+        self.cancelPendingCopy(suppressDesktopPaste: true)
         self.report?("剪贴板或访达状态变化，请重新剪切")
         return
       }
       self.copyStarted?()
       guard self.send(8, flags: .maskCommand) else {
-        self.cancelPendingCopy(suppressListPaste: true)
+        self.cancelPendingCopy(suppressDesktopPaste: true)
         self.report?("无法向访达发送复制，请检查辅助功能")
         return
       }
@@ -224,7 +224,7 @@ final class FinderPasteBridge {
   private func readCopy(id: UUID, previous: Int, deadline: TimeInterval) {
     guard request == id else { return }
     guard port != nil, Self.enabled, canCut(), isFrontmost else {
-      cancelPendingCopy(suppressListPaste: true)
+      cancelPendingCopy(suppressDesktopPaste: true)
       return
     }
     let board = NSPasteboard.general
@@ -239,13 +239,13 @@ final class FinderPasteBridge {
     // Finder takes ownership when handling Copy. Reject multiple writes instead
     // of guessing which copy currently owns the pasteboard.
     guard generation == (previous &+ 1) else {
-      cancelPendingCopy(suppressListPaste: true)
+      cancelPendingCopy(suppressDesktopPaste: true)
       report?("未确认访达剪切，请重新选择文件")
       return
     }
     let urls = BrowserDrop.directFiles(board)
     guard isFrontmost, !urls.isEmpty, board.changeCount == generation else {
-      cancelPendingCopy(suppressListPaste: true)
+      cancelPendingCopy(suppressDesktopPaste: true)
       report?("访达未复制本地文件，请重新选择")
       return
     }

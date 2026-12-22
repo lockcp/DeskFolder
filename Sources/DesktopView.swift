@@ -1133,12 +1133,9 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     if gestureWorkspace != nil { finishPanelResize() }
     isListMode.toggle()
     onViewModeChange?()
-    if !isListMode {
-      if cutOrigin == .desktop { forgetCut() }
-      if !parents.isEmpty, let root = rootFolder {
-        parents = []
-        visit(root)
-      }
+    if !isListMode, !parents.isEmpty, let root = rootFolder {
+      parents = []
+      visit(root)
     }
     window?.invalidateCursorRects(for: self)
     saveLayout()
@@ -1530,7 +1527,6 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     if gestureWorkspace != nil { finishPanelResize() }
     if rootFolder == nil { restoreLayout(root) }
     rootFolder = root
-    if !isListMode && cutOrigin == .desktop { forgetCut() }
     parents.removeAll()
     visit(root)
   }
@@ -2383,7 +2379,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     checkCut()
     if !files(.general).isEmpty {
       add(cutSet.isEmpty ? "粘贴项目" : "移动剪切的项目到此处", #selector(pasteItems), icon: "doc.on.clipboard")
-      if isListMode && cutSet.isEmpty {
+      if cutSet.isEmpty {
         add("移动项目到此处", #selector(moveClipboard), icon: "arrow.right.square")
       }
     }
@@ -2641,7 +2637,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
 
   private func acceptFinderSelection(_ selection: [URL], generation: Int) {
     guard movingGeneration == nil, NSPasteboard.general.changeCount == generation else {
-      reportFinderCut("剪贴板或列表状态已变化，请重新剪切")
+      reportFinderCut("剪贴板或移动状态已变化，请重新剪切")
       return
     }
     guard !selection.isEmpty, selection.allSatisfy(BrowserDrop.localFile),
@@ -2665,7 +2661,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       return
     }
     if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.finder" {
-      finderCut?.cancelPendingCopy(suppressListPaste: true)
+      finderCut?.cancelPendingCopy(suppressDesktopPaste: true)
     }
     if let finderCut, finderCut.isReady, finderCut.matchesFinder { return }
     finderCut = FinderPasteBridge(cut: { [weak self] selection, generation in
@@ -2821,7 +2817,6 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     needsDisplay = true
   }
   @objc private func cutItems() {
-    guard isListMode else { return }
     let files = transferSelection
     guard !files.isEmpty else { return }
     writeFileClipboard(files, cut: true)
@@ -2834,7 +2829,6 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   @objc private func pasteItems() { pasteClipboard(forceMove: false) }
   @objc private func moveClipboard() { pasteClipboard(forceMove: true) }
   @objc private func moveToFolder() {
-    guard isListMode else { return }
     checkCut()
     let sources = selection.isEmpty ? cutOrder : transferSelection
     guard !sources.isEmpty else {
@@ -2893,13 +2887,12 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
   }
   private func pasteClipboard(forceMove: Bool, overrideDestination: URL? = nil) {
-    guard isListMode || !forceMove else { return }
     guard let root = folder else { return }
     checkCut()
     let board = NSPasteboard.general
     let generation = board.changeCount
-    let internalCut = isListMode && cutGeneration == generation
-    if isListMode && !internalCut && !forceMove && finderCut?.blocksListPaste(generation: generation) == true {
+    let internalCut = cutGeneration == generation
+    if !internalCut && !forceMove && finderCut?.blocksDesktopPaste(generation: generation) == true {
       showFileMessage("访达剪切尚未确认，请回访达重新剪切")
       return
     }
@@ -3083,9 +3076,10 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   }
 
   private func handleFileCutKey(_ e: NSEvent) -> Bool {
-    guard isListMode, window?.firstResponder === self, !selection.isEmpty,
-      e.modifierFlags.intersection([.command, .control, .option, .shift, .function]) == .control,
-      e.keyCode == 7 else { return false }
+    let modifiers = e.modifierFlags.intersection([.command, .control, .option, .shift, .function])
+    guard window?.firstResponder === self, modifiers == .control || modifiers == .command,
+      e.keyCode == 7 || e.charactersIgnoringModifiers?.lowercased() == "x"
+    else { return false }
     if !e.isARepeat { cutItems() }
     return true
   }
@@ -3105,9 +3099,6 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
     guard e.modifierFlags.contains(.command), window?.firstResponder === self else {
       return super.performKeyEquivalent(with: e)
-    }
-    if !isListMode && (e.keyCode == 7 || (e.keyCode == 9 && e.modifierFlags.contains(.option))) {
-      return true
     }
     if e.keyCode == 9 && e.modifierFlags.contains(.option) {
       moveClipboard()
@@ -3129,7 +3120,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     case "1": if isListMode { toggleListMode() }
     case "2": if !isListMode { toggleListMode() }
     case "c": if e.modifierFlags.contains(.option) { copyPaths() } else { copyItems() }
-    case "x": if e.modifierFlags.contains(.shift) { moveToFolder() } else { cutItems() }
+    case "x" where e.modifierFlags.contains(.shift): moveToFolder()
     case "v": if e.modifierFlags.contains(.option) { moveClipboard() } else { pasteItems() }
     case "a":
       selection = isListMode ? Set(urls) : Set(rects.keys)

@@ -352,7 +352,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private func updateFinderStatus() {
     finderStatus.stringValue = finderMove.state == .on
       ? (canvas?.finderCutStatus ?? "请授权辅助功能")
-      : "开启后，访达内和列表之间都能用剪切快捷键"
+      : "开启后，访达和 DeskFolder 的两种视图都支持互通剪切"
     finderStatus.toolTip = finderStatus.stringValue
   }
 
@@ -932,7 +932,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       login.frame = NSRect(x: 22, y: 72, width: 390, height: 23)
       finderMove.target = self
       finderMove.action = #selector(setFinderMove)
-      finderMove.toolTip = "在访达文件区或 DeskFolder 列表按 ⌃X 或 ⌘X，到访达或列表目标位置按 ⌘V。需要辅助功能。访达的剪切快捷键请只交给一个工具处理。"
+      finderMove.toolTip = "在访达文件区或 DeskFolder 按 ⌃X 或 ⌘X，到访达或 DeskFolder 的目标位置按 ⌘V。需要辅助功能。访达的剪切快捷键请只交给一个工具处理。"
       finderMove.frame = NSRect(x: 22, y: 128, width: 407, height: 23)
       finderStatus.font = .systemFont(ofSize: 12)
       finderStatus.textColor = .secondaryLabelColor
