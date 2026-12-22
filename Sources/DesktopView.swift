@@ -390,6 +390,23 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     anchor = first
     selection = Set(urls[min(start, end)...max(start, end)])
   }
+  @objc private func selectCurrentPage() {
+    if isListMode {
+      selectAllResults()
+    } else {
+      selectResults(urls.dropFirst(page * capacity).prefix(capacity))
+    }
+  }
+  @objc private func selectAllResults() {
+    selectResults(urls[...])
+  }
+  private func selectResults(_ items: ArraySlice<URL>) {
+    selection = Set(items)
+    let current = keyboardItem.flatMap { selection.contains($0) ? $0 : nil } ?? items.first
+    keyboardItem = current
+    anchor = current
+    needsDisplay = true
+  }
   private let ops = FileOperations()
   private var folder: URL?
   private var rootFolder: URL?
@@ -2393,6 +2410,16 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
     if ops.canUndo { add("撤销上次移动或改名", #selector(undoFiles), icon: "arrow.uturn.backward") }
     add("新建文件夹", #selector(newFolder), icon: "folder.badge.plus")
+    if !urls.isEmpty {
+      add(isListMode ? "全选当前结果" : "全选本页", #selector(selectCurrentPage), icon: "checkmark.square")
+      m.items.last?.keyEquivalent = "a"
+      m.items.last?.keyEquivalentModifierMask = .command
+      if !isListMode && pages > 1 {
+        add("全选所有页", #selector(selectAllResults), icon: "checkmark.square.on.square")
+        m.items.last?.keyEquivalent = "a"
+        m.items.last?.keyEquivalentModifierMask = [.command, .option]
+      }
+    }
     let searchTitle = isListMode ? "搜索当前列表" : "搜索桌面图标"
     add(searchField == nil ? searchTitle : "关闭搜索", #selector(toggleSearch), icon: "magnifyingglass")
     if let item = m.items.last { searchShortcut?.configureMenuItem(item) }
@@ -2653,14 +2680,9 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       reportFinderCut("剪贴板或移动状态已变化，请重新剪切")
       return
     }
-    guard !selection.isEmpty, selection.allSatisfy(BrowserDrop.localFile),
-      Set(selection.map { $0.standardizedFileURL.path }).count == selection.count else {
-      reportFinderCut("未确认访达选择，请改用 ⌘C → ⌥⌘V")
-      return
-    }
-    writeFileClipboard(selection, cut: true, finderGeneration: generation, origin: .finderShortcut,
-      useFinderBoard: true)
-    if cutOrigin == .finderShortcut && cutOrder == selection && cutGeneration == generation {
+    writeFileClipboard(selection, cut: true, finderGeneration: generation, origin: .finderShortcut)
+    if cutOrigin == .finderShortcut && cutOrder == selection
+      && cutGeneration == NSPasteboard.general.changeCount && cutGeneration != generation {
       reportFinderCut("访达已剪切 " + String(selection.count) + " 项 · 到目标位置按 ⌘V")
     } else {
       reportFinderCut("无法登记剪切，请检查文件权限或剪贴板")
@@ -2673,9 +2695,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       if cutOrigin == .finderShortcut { forgetCut() }
       return
     }
-    if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.finder" {
-      finderCut?.cancelPendingCopy(suppressDesktopPaste: true)
-    }
+    finderCut?.cancelPendingCopyUnlessAtDestination()
     if let finderCut, finderCut.isReady, finderCut.matchesFinder { return }
     finderCut = FinderPasteBridge(cut: { [weak self] selection, generation in
       self?.acceptFinderSelection(selection, generation: generation)
@@ -2792,7 +2812,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     reload()
   }
   private func writeFileClipboard(_ urls: [URL], cut: Bool, finderGeneration: Int? = nil,
-    origin: CutOrigin = .desktop, useFinderBoard: Bool = false) {
+    origin: CutOrigin = .desktop) {
     guard !urls.isEmpty else { return }
     var identities = [URL: CutIdentity]()
     if cut {
@@ -2807,17 +2827,15 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let board = NSPasteboard.general
     if let finderGeneration, finderGeneration != board.changeCount { return }
     forgetCut()
-    if !useFinderBoard {
-      finderCut?.cancelPendingCopy()
-      board.clearContents()
-      guard board.writeObjects(urls as [NSURL]) else {
-        showFileMessage("无法写入剪贴板")
-        return
-      }
+    finderCut?.cancelPendingCopy()
+    board.clearContents()
+    guard board.writeObjects(urls as [NSURL]) else {
+      showFileMessage("无法写入剪贴板")
+      return
     }
     guard cut else { return }
     cutOrigin = origin
-    cutGeneration = useFinderBoard ? finderGeneration : board.changeCount
+    cutGeneration = board.changeCount
     cutItemsByURL = identities
     cutOrder = urls
     cutSet = Set(urls)
@@ -2906,7 +2924,14 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let generation = board.changeCount
     let internalCut = cutGeneration == generation
     if !internalCut && !forceMove && finderCut?.blocksDesktopPaste(generation: generation) == true {
-      showFileMessage("访达剪切尚未确认，请回访达重新剪切")
+      let currentSelection = selection
+      if finderCut?.enqueueDesktopPaste(generation: generation, action: { [weak self] in
+        guard let self, self.window?.isKeyWindow == true, self.folder == root,
+          self.selection == currentSelection else { return }
+        self.pasteClipboard(forceMove: false, overrideDestination: overrideDestination)
+      }) != true {
+        showFileMessage("访达剪切尚未确认，请回访达重新剪切")
+      }
       return
     }
     let incoming = internalCut ? cutOrder : files(board)
@@ -3133,15 +3158,23 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       upDirectory()
       return true
     }
+    if e.keyCode == 0 || e.charactersIgnoringModifiers?.lowercased() == "a" {
+      let modifiers = e.modifierFlags.intersection([.command, .control, .option, .shift, .function])
+      if modifiers == .command {
+        selectCurrentPage()
+        return true
+      }
+      if !isListMode && modifiers == [.command, .option] {
+        selectAllResults()
+        return true
+      }
+    }
     switch e.charactersIgnoringModifiers?.lowercased() {
     case "1": if isListMode { toggleListMode() }
     case "2": if !isListMode { toggleListMode() }
     case "c": if e.modifierFlags.contains(.option) { copyPaths() } else { copyItems() }
     case "x" where e.modifierFlags.contains(.shift): moveToFolder()
     case "v": if e.modifierFlags.contains(.option) { moveClipboard() } else { pasteItems() }
-    case "a":
-      selection = Set(urls)
-      needsDisplay = true
     case "o": openItems()
     case "r": reload()
     case "n" where e.modifierFlags.contains(.control): groupSelection()

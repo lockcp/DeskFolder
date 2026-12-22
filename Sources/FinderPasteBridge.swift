@@ -11,10 +11,11 @@ final class FinderPasteBridge {
   private let cut: ([URL], Int) -> Void
   private var activity: NSObjectProtocol?
   private var request: UUID?
-  private var copyBaseline: Int?
-  private var unconfirmedBaseline: Int?
+  private var selectionBaseline: Int?
+  private var unconfirmedGeneration: Int?
   private let marker = Int64.random(in: 1...Int64.max)
-  private var pasteAfterCopy = false
+  private var pasteInFinderAfterSelection = false
+  private var pasteInDesktopAfterSelection: (() -> Void)?
   var copyStarted: (() -> Void)?
   var validatePaste: (() -> Bool)?
   var moveSent: (() -> Void)?
@@ -31,17 +32,32 @@ final class FinderPasteBridge {
     NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.finder"
   }
 
+  private var canFinishSelection: Bool {
+    guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+    return front == pid || front == ProcessInfo.processInfo.processIdentifier
+  }
+
+  func cancelPendingCopyUnlessAtDestination() {
+    if !canFinishSelection { cancelPendingCopy(suppressDesktopPaste: true) }
+  }
+
   func cancelPendingCopy(suppressDesktopPaste: Bool = false) {
-    if suppressDesktopPaste, let copyBaseline { unconfirmedBaseline = copyBaseline }
-    if !suppressDesktopPaste { unconfirmedBaseline = nil }
+    if suppressDesktopPaste, let selectionBaseline { unconfirmedGeneration = selectionBaseline }
+    if !suppressDesktopPaste { unconfirmedGeneration = nil }
     request = nil
-    copyBaseline = nil
-    pasteAfterCopy = false
+    selectionBaseline = nil
+    pasteInFinderAfterSelection = false
+    pasteInDesktopAfterSelection = nil
   }
 
   func blocksDesktopPaste(generation: Int) -> Bool {
-    guard let baseline = copyBaseline ?? unconfirmedBaseline else { return false }
-    return generation == baseline || generation == (baseline &+ 1)
+    generation == (selectionBaseline ?? unconfirmedGeneration)
+  }
+
+  func enqueueDesktopPaste(generation: Int, action: @escaping () -> Void) -> Bool {
+    guard request != nil, selectionBaseline == generation else { return false }
+    pasteInDesktopAfterSelection = action
+    return true
   }
 
   private var lastForwarded: (generation: Int, time: TimeInterval)?
@@ -146,7 +162,7 @@ final class FinderPasteBridge {
   private func route(_ event: CGEvent) -> Unmanaged<CGEvent>? {
     guard port != nil, isFrontmost else { return .passUnretained(event) }
     if request != nil {
-      if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { pasteAfterCopy = true }
+      if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { pasteInFinderAfterSelection = true }
       return nil
     }
     guard canRoutePaste?() == true else { return .passUnretained(event) }
@@ -183,106 +199,184 @@ final class FinderPasteBridge {
     guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return nil }
     let id = UUID()
     request = id
-    pasteAfterCopy = false
+    pasteInFinderAfterSelection = false
+    pasteInDesktopAfterSelection = nil
     let originalFlags = event.flags
     let generation = NSPasteboard.general.changeCount
-    copyBaseline = generation
-    unconfirmedBaseline = nil
+    selectionBaseline = generation
+    unconfirmedGeneration = nil
     DispatchQueue.main.async { [weak self] in
-      guard let self, self.request == id else { return }
-      guard self.isFrontmost, Self.enabled else {
-        self.cancelPendingCopy(suppressDesktopPaste: true)
-        return
-      }
-      switch self.focus() {
-      case .text, .unknown:
-        // Restore the original text shortcut outside the event-tap callback.
-        let shouldPaste = self.pasteAfterCopy
-        self.cancelPendingCopy()
-        _ = self.send(7, flags: originalFlags)
-        if shouldPaste { _ = self.send(9, flags: .maskCommand) }
-        return
-      case .files: break
-      }
-      guard self.canCut(), NSPasteboard.general.changeCount == generation else {
-        self.cancelPendingCopy(suppressDesktopPaste: true)
-        self.report?("剪贴板或访达状态变化，请重新剪切")
-        return
-      }
-      self.copyStarted?()
-      guard self.send(8, flags: .maskCommand) else {
-        self.cancelPendingCopy(suppressDesktopPaste: true)
-        self.report?("无法向访达发送复制，请检查辅助功能")
-        return
-      }
-      self.readCopy(id: id, previous: generation,
-        deadline: ProcessInfo.processInfo.systemUptime + 0.8)
+      self?.captureSelection(id: id, generation: generation, originalFlags: originalFlags)
     }
     return nil
   }
 
-  private func readCopy(id: UUID, previous: Int, deadline: TimeInterval) {
+  private func captureSelection(id: UUID, generation: Int, originalFlags: CGEventFlags) {
     guard request == id else { return }
-    guard port != nil, Self.enabled, canCut(), isFrontmost else {
+    guard isFrontmost, Self.enabled else {
       cancelPendingCopy(suppressDesktopPaste: true)
       return
     }
-    let board = NSPasteboard.general
-    let generation = board.changeCount
-    if generation == previous && ProcessInfo.processInfo.systemUptime < deadline {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in
-        self?.readCopy(id: id, previous: previous, deadline: deadline)
+    let focus: AXUIElement
+    switch self.focus() {
+    case .text, .unknown:
+      // Restore the original text shortcut outside the event-tap callback.
+      let shouldPaste = pasteInFinderAfterSelection
+      cancelPendingCopy()
+      _ = send(7, flags: originalFlags)
+      if shouldPaste { _ = send(9, flags: .maskCommand) }
+      return
+    case .files(let element): focus = element
+    }
+    guard canCut(), NSPasteboard.general.changeCount == generation else {
+      cancelPendingCopy(suppressDesktopPaste: true)
+      report?("剪贴板或访达状态变化，请重新剪切")
+      return
+    }
+    copyStarted?()
+    // Read the actual Finder selection. A clipboard revision is not evidence of
+    // which app wrote it, or whether Finder supplied every selected item.
+    let selection = accessibilitySelection(from: focus) ?? automationSelection()
+    guard request == id else { return }
+    guard canFinishSelection, Self.enabled, canCut(),
+      NSPasteboard.general.changeCount == generation else {
+      cancelPendingCopy(suppressDesktopPaste: true)
+      report?("剪贴板或访达状态变化，请重新剪切")
+      return
+    }
+    switch selection {
+    case .files(let urls):
+      let shouldPasteInFinder = pasteInFinderAfterSelection
+      let pasteInDesktop = pasteInDesktopAfterSelection
+      cancelPendingCopy()
+      cut(urls, generation)
+      if canRoutePaste?() == true {
+        if isFrontmost {
+          if shouldPasteInFinder { schedulePaste() }
+        } else {
+          pasteInDesktop?()
+        }
+      } else {
+        unconfirmedGeneration = generation
       }
-      return
-    }
-    let shouldPaste = pasteAfterCopy
-    // Finder takes ownership when handling Copy. Reject multiple writes instead
-    // of guessing which copy currently owns the pasteboard.
-    guard generation == (previous &+ 1) else {
+    case .unavailable(let message):
       cancelPendingCopy(suppressDesktopPaste: true)
-      report?("未确认访达剪切，请重新选择文件")
-      return
-    }
-    let urls = BrowserDrop.directFiles(board)
-    guard isFrontmost, !urls.isEmpty, board.changeCount == generation else {
-      cancelPendingCopy(suppressDesktopPaste: true)
-      report?("访达未复制本地文件，请重新选择")
-      return
-    }
-    cancelPendingCopy()
-    cut(urls, generation)
-    if canRoutePaste?() == true {
-      if shouldPaste { schedulePaste() }
-    } else {
-      unconfirmedBaseline = previous
+      report?(message)
     }
   }
 
-  private enum Focus { case text, files, unknown }
+  private enum SelectionResult {
+    case files([URL])
+    case unavailable(String)
+  }
+
+  private enum Focus { case text, files(AXUIElement), unknown }
+
+  private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var result: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success
+    else { return nil }
+    return result
+  }
+
+  private func element(_ value: CFTypeRef?) -> AXUIElement? {
+    guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+  }
 
   private func focus() -> Focus {
     let finder = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(finder, 0.12)
-    func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-      var result: CFTypeRef?
-      guard AXUIElementCopyAttributeValue(element, name as CFString, &result) == .success
-      else { return nil }
-      return result
-    }
-    guard let element = value(finder, kAXFocusedUIElementAttribute),
-      CFGetTypeID(element) == AXUIElementGetTypeID() else { return .unknown }
-    let focus = element as! AXUIElement
+    guard let focus = element(attribute(finder, kAXFocusedUIElementAttribute)) else { return .unknown }
     AXUIElementSetMessagingTimeout(focus, 0.12)
-    guard let role = value(focus, kAXRoleAttribute) as? String else { return .unknown }
+    guard let role = attribute(focus, kAXRoleAttribute) as? String else { return .unknown }
     if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role)
-      || value(focus, "AXEditable") as? Bool == true
-      || value(focus, kAXSelectedTextRangeAttribute) != nil { return .text }
-    if let raw = value(finder, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() {
-      let window = raw as! AXUIElement
-      if value(window, kAXModalAttribute) as? Bool == true ||
-        value(window, kAXRoleAttribute) as? String == "AXSheet" { return .unknown }
+      || attribute(focus, "AXEditable") as? Bool == true
+      || attribute(focus, kAXSelectedTextRangeAttribute) != nil { return .text }
+    if let window = element(attribute(finder, kAXFocusedWindowAttribute)) {
+      if attribute(window, kAXModalAttribute) as? Bool == true ||
+        attribute(window, kAXRoleAttribute) as? String == "AXSheet" { return .unknown }
     }
-    return Self.acceptsFileRole(role) ? .files : .unknown
+    return Self.acceptsFileRole(role) ? .files(focus) : .unknown
+  }
+
+  private func accessibilitySelection(from focus: AXUIElement) -> SelectionResult? {
+    // Finder list, column and icon views expose different selection attributes.
+    // Accept a representation only when each selected element has a file URL.
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+    var container = focus
+    for _ in 0..<5 {
+      guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+      AXUIElementSetMessagingTimeout(container, 0.04)
+      if let identifier = attribute(container, kAXIdentifierAttribute) as? String,
+        identifier.localizedCaseInsensitiveContains("sidebar") {
+        return .unavailable("请在访达文件区选中文件")
+      }
+      for name in [kAXSelectedRowsAttribute as String, kAXSelectedChildrenAttribute as String] {
+        guard let selected = attribute(container, name) as? [AXUIElement], !selected.isEmpty
+        else { continue }
+        var urls = [URL]()
+        for item in selected {
+          guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+          AXUIElementSetMessagingTimeout(item, 0.04)
+          let raw = attribute(item, kAXURLAttribute)
+          guard let url = raw as? URL ?? (raw as? String).flatMap(URL.init(string:)),
+            BrowserDrop.localFile(url) else { return nil }
+          urls.append(url)
+        }
+        return Self.validatedSelection(urls).map(SelectionResult.files)
+      }
+      guard let parent = element(attribute(container, kAXParentAttribute)) else { break }
+      container = parent
+    }
+    return nil
+  }
+
+  // Finder returns the selected items' own URLs. Do not coerce them to aliases
+  // because the file being selected can itself be an alias or a symbolic link.
+  private lazy var selectionScript = NSAppleScript(source: """
+    with timeout of 2 seconds
+      tell application "/System/Library/CoreServices/Finder.app"
+        set picked to get selection
+        set paths to {}
+        repeat with pickedItem in picked
+          set end of paths to (get URL of (contents of pickedItem))
+        end repeat
+        return paths
+      end tell
+    end timeout
+    """)
+
+  private func automationSelection() -> SelectionResult {
+    var error: NSDictionary?
+    guard let script = selectionScript else { return .unavailable("无法读取访达选区") }
+    let result = script.executeAndReturnError(&error)
+    if let error {
+      let code = error[NSAppleScript.errorNumber] as? Int
+      if code == -1743 || code == -1744 {
+        return .unavailable("请在隐私与安全性 → 自动化中允许 DeskFolder 控制访达")
+      }
+      return .unavailable("无法读取完整访达选区，请重新选择文件")
+    }
+    let count = result.numberOfItems
+    guard count > 0 else { return .unavailable("访达没有选中的文件") }
+    var urls = [URL]()
+    for index in 1...count {
+      guard let text = result.atIndex(index)?.stringValue, let url = URL(string: text) else {
+        return .unavailable("访达选区中有无法读取的项目")
+      }
+      urls.append(url)
+    }
+    guard let validated = Self.validatedSelection(urls) else {
+      return .unavailable("访达选区中有无法移动的项目")
+    }
+    return .files(validated)
+  }
+
+  static func validatedSelection(_ urls: [URL]) -> [URL]? {
+    guard !urls.isEmpty, urls.allSatisfy(BrowserDrop.localFile),
+      Set(urls.map { $0.standardizedFileURL.path }).count == urls.count else { return nil }
+    return urls
   }
 
   static func acceptsFileRole(_ name: String) -> Bool {
