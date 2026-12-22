@@ -82,10 +82,10 @@ final class FinderPasteBridge {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
           if type == .tapDisabledByTimeout, let port = bridge.port {
             CGEvent.tapEnable(tap: port, enable: true)
-            bridge.report?("快捷键响应超时，请重试")
+            bridge.report?(ui("快捷键响应超时，请重试", "Shortcut timed out. Try again."))
           } else {
             bridge.stop()
-            bridge.report?("系统已暂停快捷键，请重新开启访达文件剪切")
+            bridge.report?(ui("系统已暂停快捷键，请重新开启访达文件剪切", "Shortcuts paused. Re-enable Finder cut."))
           }
         } else if type == .keyDown,
           event.getIntegerValueField(.eventSourceUserData) != bridge.marker {
@@ -184,12 +184,12 @@ final class FinderPasteBridge {
       case .files:
         guard self.canRoutePaste?() == true, self.validatePaste?() == true,
           self.send(9, flags: [.maskAlternate, .maskCommand]) else {
-          self.report?("无法确认原文件或目标，请重新剪切")
+          self.report?(ui("无法确认原文件或目标，请重新剪切", "Source or destination could not be verified. Cut again."))
           return
         }
         self.moveSent?()
       case .unknown:
-        self.report?("未确认访达文件区，请直接按 ⌥⌘V 移动")
+        self.report?(ui("未确认访达文件区，请直接按 ⌥⌘V 移动", "Finder focus unclear. Use ⌥⌘V to move."))
       }
     }
   }
@@ -230,7 +230,7 @@ final class FinderPasteBridge {
     }
     guard canCut(), NSPasteboard.general.changeCount == generation else {
       cancelPendingCopy(suppressDesktopPaste: true)
-      report?("剪贴板或访达状态变化，请重新剪切")
+      report?(ui("剪贴板或访达状态变化，请重新剪切", "Clipboard or Finder changed. Cut again."))
       return
     }
     copyStarted?()
@@ -241,7 +241,7 @@ final class FinderPasteBridge {
     guard canFinishSelection, Self.enabled, canCut(),
       NSPasteboard.general.changeCount == generation else {
       cancelPendingCopy(suppressDesktopPaste: true)
-      report?("剪贴板或访达状态变化，请重新剪切")
+      report?(ui("剪贴板或访达状态变化，请重新剪切", "Clipboard or Finder changed. Cut again."))
       return
     }
     switch selection {
@@ -310,7 +310,7 @@ final class FinderPasteBridge {
       AXUIElementSetMessagingTimeout(container, 0.04)
       if let identifier = attribute(container, kAXIdentifierAttribute) as? String,
         identifier.localizedCaseInsensitiveContains("sidebar") {
-        return .unavailable("请在访达文件区选中文件")
+        return .unavailable(ui("请在访达文件区选中文件", "Select files in Finder."))
       }
       for name in [kAXSelectedRowsAttribute as String, kAXSelectedChildrenAttribute as String] {
         guard let selected = attribute(container, name) as? [AXUIElement], !selected.isEmpty
@@ -349,26 +349,26 @@ final class FinderPasteBridge {
 
   private func automationSelection() -> SelectionResult {
     var error: NSDictionary?
-    guard let script = selectionScript else { return .unavailable("无法读取访达选区") }
+    guard let script = selectionScript else { return .unavailable(ui("无法读取访达选区", "Unable to read Finder selection.")) }
     let result = script.executeAndReturnError(&error)
     if let error {
       let code = error[NSAppleScript.errorNumber] as? Int
       if code == -1743 || code == -1744 {
-        return .unavailable("请在隐私与安全性 → 自动化中允许 DeskFolder 控制访达")
+        return .unavailable(ui("请在隐私与安全性 → 自动化中允许 DeskFolder 控制访达", "Allow DeskFolder to control Finder in Privacy & Security → Automation."))
       }
-      return .unavailable("无法读取完整访达选区，请重新选择文件")
+      return .unavailable(ui("无法读取完整访达选区，请重新选择文件", "Incomplete Finder selection. Select the files again."))
     }
     let count = result.numberOfItems
-    guard count > 0 else { return .unavailable("访达没有选中的文件") }
+    guard count > 0 else { return .unavailable(ui("访达没有选中的文件", "No files selected in Finder.")) }
     var urls = [URL]()
     for index in 1...count {
       guard let text = result.atIndex(index)?.stringValue, let url = URL(string: text) else {
-        return .unavailable("访达选区中有无法读取的项目")
+        return .unavailable(ui("访达选区中有无法读取的项目", "Some selected items cannot be read."))
       }
       urls.append(url)
     }
     guard let validated = Self.validatedSelection(urls) else {
-      return .unavailable("访达选区中有无法移动的项目")
+      return .unavailable(ui("访达选区中有无法移动的项目", "Some selected items cannot be moved."))
     }
     return .files(validated)
   }

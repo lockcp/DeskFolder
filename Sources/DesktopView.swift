@@ -25,7 +25,7 @@ private final class ListScroller: NSScroller {
     let knob = hit.insetBy(dx: max(0, (hit.width - width) / 2), dy: 1)
     guard !knob.isEmpty else { return }
     let radius = knob.width / 2
-    NSColor(white: 1, alpha: hitPart == .knob ? 0.85 : 0.54).setFill()
+    surfaceInk.withAlphaComponent(hitPart == .knob ? 0.85 : 0.54).setFill()
     NSBezierPath(roundedRect: knob, xRadius: radius, yRadius: radius).fill()
   }
 }
@@ -35,6 +35,7 @@ private final class InboxBadge: NSView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   private let tile = CALayer()
   private let lid = CALayer()
+  private let handle = CALayer()
   private let front = CALayer()
   private let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   private let raised = CATransform3DRotate(CATransform3DMakeTranslation(0, 8, 0), 0.20, 0, 0, 1)
@@ -44,27 +45,34 @@ private final class InboxBadge: NSView {
     wantsLayer = true
     layer?.addSublayer(tile)
     tile.frame = CGRect(x: 0, y: 0, width: 60, height: 60)
-    tile.backgroundColor = NSColor(white: 0.11, alpha: 0.62).cgColor
     tile.cornerRadius = 16
     tile.cornerCurve = .continuous
     tile.borderWidth = 1
-    tile.borderColor = NSColor(white: 1, alpha: 0.27).cgColor
     tile.addSublayer(lid)
     lid.frame = CGRect(x: 13, y: 36, width: 34, height: 6)
-    lid.backgroundColor = NSColor.white.cgColor
     lid.cornerRadius = 2
     tile.addSublayer(front)
     front.frame = CGRect(x: 16, y: 15, width: 28, height: 19)
-    front.backgroundColor = NSColor.white.cgColor
     front.cornerRadius = 3
-    let handle = CALayer()
     handle.frame = CGRect(x: 9, y: 12, width: 10, height: 2)
-    handle.backgroundColor = NSColor(white: 0.22, alpha: 1).cgColor
     handle.cornerRadius = 1
     front.addSublayer(handle)
-    setAccessibilityLabel("待整理")
+    updateColors()
+    setAccessibilityLabel(ui("待整理", "Inbox"))
   }
   required init?(coder: NSCoder) { nil }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    updateColors()
+  }
+  private func updateColors() {
+    tile.backgroundColor = surfacePaper.withAlphaComponent(lightSurface ? 0.85 : 0.62).cgColor
+    tile.borderColor = surfaceInk.withAlphaComponent(0.27).cgColor
+    lid.backgroundColor = surfaceInk.cgColor
+    front.backgroundColor = surfaceInk.cgColor
+    handle.backgroundColor = surfacePaper.cgColor
+  }
 
   // DesktopView is flipped. The extra space above the tile is only for the incoming icon.
   static func frame(for rect: NSRect) -> NSRect {
@@ -76,7 +84,7 @@ private final class InboxBadge: NSView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     lid.transform = open ? raised : CATransform3DIdentity
-    tile.borderColor = NSColor(white: 1, alpha: open ? 0.72 : 0.27).cgColor
+    tile.borderColor = surfaceInk.withAlphaComponent(open ? 0.72 : 0.27).cgColor
     if animated && !reduceMotion {
       let motion = CABasicAnimation(keyPath: "transform")
       motion.fromValue = NSValue(caTransform3D: from)
@@ -89,11 +97,11 @@ private final class InboxBadge: NSView {
   }
 
   func receive(_ image: NSImage) {
-    setAccessibilityLabel("已收纳")
+    setAccessibilityLabel(ui("已收纳", "Filed"))
     if reduceMotion {
       let check = NSImageView(frame: NSRect(x: 37, y: 3, width: 20, height: 20))
-      check.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "已收纳")
-      check.contentTintColor = .white
+      check.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: ui("已收纳", "Filed"))
+      check.contentTintColor = surfaceInk
       addSubview(check)
     } else {
       setOpen(true, animated: false)
@@ -273,7 +281,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       host.makeKey()
       guard host.makeFirstResponder(field), host.firstResponder === field else {
         self.endRename(false)
-        self.showFileMessage("编辑框未取得焦点，请重新选择项目")
+        self.showFileMessage(ui("编辑框未取得焦点，请重新选择项目", "Unable to focus the editor. Select the item again."))
         return
       }
       let name = u.lastPathComponent as NSString
@@ -480,7 +488,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     guard let current = folder, !parents.isEmpty else { return [] }
     let area = navigationRect
     let names = (parents + [current]).enumerated().map {
-      $0.offset == 0 ? "桌面" : $0.element.lastPathComponent
+      $0.offset == 0 ? ui("桌面", "Desktop") : $0.element.lastPathComponent
     }
     let limit = max(4, Int(area.width / 95))
     var indices = Array(names.indices)
@@ -521,7 +529,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         action.tag = i
         action.image = menuSymbol("folder")
       }
-      NSMenu.popUpContextMenu(menu, with: event, for: self)
+      showContextMenu(menu, event: event)
     } else {
       visitAncestor(hit.index)
     }
@@ -536,7 +544,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       NSWorkspace.shared.open(
         [url], withApplicationAt: finder, configuration: NSWorkspace.OpenConfiguration()
       ) { [weak self] _, error in
-        if error != nil { DispatchQueue.main.async { self?.showFileMessage("无法在访达中打开文件夹") } }
+        if error != nil { DispatchQueue.main.async { self?.showFileMessage(ui("无法在访达中打开文件夹", "Could not open the folder in Finder")) } }
       }
     } else {
       NSWorkspace.shared.open(url)
@@ -579,7 +587,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     guard let last = items.last else { return }
     var area = navigationRect
     area.size.width = last.rect.maxX + 6 - area.minX
-    NSColor.black.withAlphaComponent(0.38).setFill()
+    surfacePaper.withAlphaComponent(lightSurface ? 0.78 : 0.38).setFill()
     NSBezierPath(roundedRect: area, xRadius: 8, yRadius: 8).fill()
     for entry in items {
       var style = attrs
@@ -603,11 +611,11 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     style.lineBreakMode = .byTruncatingTail
     var label = attrs
     label[.font] = NSFont.systemFont(ofSize: 11, weight: .medium)
-    label[.foregroundColor] = NSColor.white.withAlphaComponent(0.72)
+    label[.foregroundColor] = surfaceInk.withAlphaComponent(0.72)
     label[.paragraphStyle] = style
     let selected = selection.count.formatted(.number)
     let total = urls.count.formatted(.number)
-    ("选择了 \(selected) 项（共 \(total) 项）" as NSString)
+    (ui("选择了 \(selected) 项（共 \(total) 项）", "\(selected) of \(total) selected") as NSString)
       .draw(in: frame, withAttributes: label)
   }
   private var urls = [URL]()
@@ -622,7 +630,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     cancelPendingRename()
     if searchField == nil {
       let field = NSSearchField()
-      field.placeholderString = isListMode ? "搜索当前目录和已展开的项目" : "按文件名搜索所有页面"
+      field.placeholderString = searchPrompt
       field.delegate = self
       field.sendsSearchStringImmediately = true
       field.target = self
@@ -748,7 +756,27 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   var onViewModeChange: (() -> Void)?
   private var sortIndex = min(4, max(0, UserDefaults.standard.integer(forKey: "CanvasSortColumn")))
   private var descending = UserDefaults.standard.bool(forKey: "CanvasSortDescending")
-  private let titles = ["名称", "修改日期", "大小", "种类", "添加日期"]
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+    scroller.needsDisplay = true
+  }
+  func refreshLanguage() {
+    titles = Self.localizedColumnTitles
+    scroller.setAccessibilityLabel(ui("列表滚动条", "List scroll bar"))
+    latestFinderCut = ui("等待访达 ⌃X 或 ⌘X", "Waiting for ⌃X or ⌘X in Finder")
+    searchField?.placeholderString = searchPrompt
+    inboxBadge?.setAccessibilityLabel(ui("待整理", "Inbox"))
+    arrange()
+  }
+  private var searchPrompt: String {
+    isListMode ? ui("搜索当前目录和已展开的项目", "Search folder and expanded items")
+      : ui("按文件名搜索所有页面", "Search all pages by name")
+  }
+  private var titles = DesktopView.localizedColumnTitles
+  private static var localizedColumnTitles: [String] {
+    [ui("名称", "Name"), ui("修改日期", "Modified"), ui("大小", "Size"), ui("种类", "Kind"), ui("添加日期", "Added")]
+  }
   private let rowHeight: CGFloat = 26
   private var headerBottom: CGFloat { listFrame.minY + 35 }
   private var listTop: CGFloat { headerBottom + (searchField == nil ? 0 : 33) }
@@ -926,8 +954,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     bar.controlSize = .small
     bar.isEnabled = true
     bar.isContinuous = true
-    bar.setAccessibilityLabel("列表滚动条")
-    bar.appearance = NSAppearance(named: .darkAqua)
+    bar.setAccessibilityLabel(ui("列表滚动条", "List scroll bar"))
     bar.target = self
     bar.action = #selector(scrollList(_:))
     bar.isHidden = true
@@ -1027,7 +1054,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
     menu.addItem(.separator())
     let reset = menu.addItem(
-      withTitle: "恢复默认列", action: #selector(defaultColumns), keyEquivalent: "")
+      withTitle: ui("恢复默认列", "Reset Columns"), action: #selector(defaultColumns), keyEquivalent: "")
     reset.target = self
     reset.image = menuSymbol("arrow.counterclockwise")
     return menu
@@ -1246,13 +1273,15 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
 
   private func addListBackgroundItem(to menu: NSMenu) {
     let item = menu.addItem(
-      withTitle: "不透明背景", action: #selector(toggleListBackground), keyEquivalent: "")
+      withTitle: ui("不透明背景", "Opaque Background"), action: #selector(toggleListBackground), keyEquivalent: "")
     item.target = self
     item.image = menuSymbol("circle.lefthalf.filled")
     item.state = hasOpaqueListBackground ? .on : .off
   }
 
   private func drawList(_ attrs: [NSAttributedString.Key: Any]) {
+    let surfaceInk = self.surfaceInk
+    let surfacePaper = self.surfacePaper
     let xs = columns
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineBreakMode = .byTruncatingMiddle
@@ -1265,22 +1294,24 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let perimeter = NSBezierPath(
       roundedRect: panel.insetBy(dx: 0.5, dy: 0.5), xRadius: 9, yRadius: 9)
     if hasOpaqueListBackground {
-      NSColor(srgbRed: 43.0 / 255, green: 44.0 / 255, blue: 40.0 / 255, alpha: 1).setFill()
+      let background = lightSurface ? NSColor(white: 0.91, alpha: 1)
+        : NSColor(srgbRed: 43.0 / 255, green: 44.0 / 255, blue: 40.0 / 255, alpha: 1)
+      background.setFill()
       perimeter.fill()
     }
     perimeter.addClip()
     if panelHovered || panelGesture?.edge != nil {
-      NSColor.white.withAlphaComponent(0.28).setStroke()
+      surfaceInk.withAlphaComponent(0.28).setStroke()
       perimeter.stroke()
     }
     let header = NSRect(x: panel.minX, y: panel.minY, width: panel.width, height: 32)
-    NSColor.black.withAlphaComponent(0.36).setFill()
+    surfacePaper.withAlphaComponent(lightSurface ? 0.75 : 0.36).setFill()
     NSBezierPath(roundedRect: header, xRadius: 8, yRadius: 8).fill()
     let visible = visibleColumns
     for (i, id) in visible.enumerated() {
       if let to = headerDestination, let from = headerSource {
         if i == from {
-          NSColor.white.withAlphaComponent(0.17).setFill()
+          surfaceInk.withAlphaComponent(0.17).setFill()
           NSRect(x: xs[i], y: header.minY, width: xs[i + 1] - xs[i], height: header.height).fill()
         }
         if i == to {
@@ -1298,7 +1329,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         in: NSRect(x: xs[i] + 6, y: header.minY + 8, width: max(0, end - xs[i] - 10), height: 18),
         withAttributes: label)
       if i > 0 {
-        NSColor.white.withAlphaComponent(0.2).setFill()
+        surfaceInk.withAlphaComponent(0.2).setFill()
         NSRect(x: xs[i], y: header.minY + 8, width: 1, height: 16).fill()
       }
     }
@@ -1308,16 +1339,18 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
     NSBezierPath(rect: body).addClip()
     if !searchQuery.isEmpty, urls.isEmpty, !failed {
-      ("没有匹配的项目" as NSString).draw(at: NSPoint(x: body.minX + 12, y: body.minY + 6), withAttributes: attrs)
+      (ui("没有匹配的项目", "No matching items") as NSString).draw(at: NSPoint(x: body.minX + 12, y: body.minY + 6), withAttributes: attrs)
     }
     let iconSlot = visible.firstIndex(of: 0) ?? 0
     let fieldStyles = visible.map { column in
       var style = label
       style[.font] = NSFont.systemFont(
         ofSize: column == 0 ? 13 : 12, weight: column == 0 ? .medium : .regular)
-      style[.foregroundColor] = NSColor.white.withAlphaComponent(column == 0 ? 1 : 0.88)
+      style[.foregroundColor] = surfaceInk.withAlphaComponent(column == 0 ? 1 : 0.88)
       return style
     }
+    let evenAlpha: CGFloat = lightSurface ? (hasOpaqueListBackground ? 0.18 : 0.50) : 0.15
+    let oddAlpha: CGFloat = lightSurface ? (hasOpaqueListBackground ? 0.72 : 0.62) : 0.24
     for i in visibleRows(in: body) {
       let u = urls[i]
       guard let r = rects[u], needsToDraw(r) else { continue }
@@ -1326,14 +1359,14 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         + min(CGFloat(depths[u] ?? 0) * 16, max(0, xs[iconSlot + 1] - xs[iconSlot] - 86))
       let target = targetFolder == u
       let bg = NSBezierPath(roundedRect: r.insetBy(dx: 0, dy: 0.5), xRadius: 5, yRadius: 5)
-      NSColor.black.withAlphaComponent(i % 2 == 0 ? 0.15 : 0.24).setFill()
+      surfacePaper.withAlphaComponent(i % 2 == 0 ? evenAlpha : oddAlpha).setFill()
       bg.fill()
       if target || selection.contains(u) {
         (target
           ? NSColor.controlAccentColor.withAlphaComponent(0.7)
-          : NSColor.white.withAlphaComponent(0.24)).setFill()
+          : surfaceInk.withAlphaComponent(0.24)).setFill()
         bg.fill()
-        NSColor.white.withAlphaComponent(target ? 0.95 : 0.46).setStroke()
+        surfaceInk.withAlphaComponent(target ? 0.95 : 0.46).setStroke()
         bg.stroke()
       }
       if expandable.contains(u) {
@@ -1348,7 +1381,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         line.lineWidth = 1.7
         line.lineCapStyle = .round
         line.lineJoinStyle = .round
-        NSColor.white.withAlphaComponent(0.9).setStroke()
+        surfaceInk.withAlphaComponent(0.9).setStroke()
         line.stroke()
       }
       fileIcon(u).draw(
@@ -1379,14 +1412,14 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   }
   private func feedback(_ action: String, count: Int) -> () -> Void {
     let id = UUID()
-    pendingActions.append((id, "正在" + action + " " + String(count) + " 项…"))
+    pendingActions.append((id, ui("正在\(action) \(count) 项…", "\(action) · \(count)…")))
     needsDisplay = true
     displayIfNeeded()
     DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
       guard let self = self, let i = self.pendingActions.firstIndex(where: { $0.id == id }) else {
         return
       }
-      self.pendingActions[i].label = action + "仍在进行，请稍候…"
+      self.pendingActions[i].label = action + ui("仍在进行，请稍候…", " is still in progress…")
       self.needsDisplay = true
     }
     return { [weak self] in
@@ -1646,7 +1679,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
           active.insert(u.path)
         } catch {
           expandedPaths.remove(u.path)
-          showFileMessage("无法展开该文件夹，请检查权限和同步状态")
+          showFileMessage(ui("无法展开该文件夹，请检查权限和同步状态", "Unable to expand folder. Check permissions and sync status."))
         }
       }
     }
@@ -1764,20 +1797,20 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     dirtyRect.fill(using: .copy)
     let shadow = NSShadow()
     shadow.shadowBlurRadius = 3
-    shadow.shadowColor = NSColor.black
+    shadow.shadowColor = surfacePaper.withAlphaComponent(lightSurface ? 0.85 : 1)
     shadow.shadowOffset = NSSize(width: 0, height: -1)
     let style = NSMutableParagraphStyle()
     style.alignment = .center
     style.lineBreakMode = .byTruncatingMiddle
     let attrs: [NSAttributedString.Key: Any] = [
-      .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white,
+      .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: surfaceInk,
       .shadow: shadow, .paragraphStyle: style,
     ]
     if isListMode {
       drawList(attrs)
     } else {
       if !searchQuery.isEmpty, urls.isEmpty, !failed, let field = searchField {
-        ("没有匹配的项目" as NSString).draw(
+        (ui("没有匹配的项目", "No matching items") as NSString).draw(
           in: field.frame.offsetBy(dx: 0, dy: 36), withAttributes: attrs)
       }
       for url in urls.dropFirst(page * capacity).prefix(capacity) {
@@ -1787,9 +1820,9 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
           let tile = NSBezierPath(roundedRect: r.insetBy(dx: 2, dy: 2), xRadius: 9, yRadius: 9)
           (target
             ? NSColor.controlAccentColor.withAlphaComponent(0.55)
-            : NSColor.white.withAlphaComponent(0.2)).setFill()
+            : surfaceInk.withAlphaComponent(0.2)).setFill()
           tile.fill()
-          NSColor.white.withAlphaComponent(target ? 0.95 : 0.44).setStroke()
+          surfaceInk.withAlphaComponent(target ? 0.95 : 0.44).setStroke()
           tile.lineWidth = target ? 2.5 : 1
           tile.stroke()
         }
@@ -1803,9 +1836,9 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       }
     }
     if let r = rubber {
-      NSColor.white.withAlphaComponent(0.14).setFill()
+      surfaceInk.withAlphaComponent(0.14).setFill()
       r.fill()
-      NSColor.white.withAlphaComponent(0.65).setStroke()
+      surfaceInk.withAlphaComponent(0.65).setStroke()
       NSBezierPath(rect: r).stroke()
     }
     drawNavigation(attrs)
@@ -1814,18 +1847,18 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     if let state = pendingActions.last {
       let badge = NSRect(
         x: overlayArea.midX - 145, y: overlayArea.maxY - 88, width: 290, height: 42)
-      NSColor.black.withAlphaComponent(0.8).setFill()
+      surfacePaper.withAlphaComponent(0.86).setFill()
       NSBezierPath(roundedRect: badge, xRadius: 15, yRadius: 15).fill()
       (state.label as NSString).draw(in: badge.insetBy(dx: 6, dy: 12), withAttributes: attrs)
     }
     if (!isListMode && pages > 1) || failed {
       let s: String
       if failed {
-        s = "无法访问文件夹 · 请从菜单栏重新选择"
+        s = ui("无法访问文件夹 · 请从菜单栏重新选择", "Folder unavailable · Choose another from the menu bar")
       } else if selection.count > rects.keys.lazy.filter(selection.contains).count {
-        s = "第 \(page + 1) / \(pages) 页 · 已选择 \(selection.count.formatted(.number)) 项（含其他页）"
+        s = ui("第 \(page + 1) / \(pages) 页 · 已选择 \(selection.count.formatted(.number)) 项（含其他页）", "Page \(page + 1) of \(pages) · \(selection.count.formatted(.number)) selected across pages")
       } else {
-        s = "第 \(page + 1) / \(pages) 页 · Page Up / Down 翻页"
+        s = ui("第 \(page + 1) / \(pages) 页 · Page Up / Down 翻页", "Page \(page + 1) of \(pages) · Page Up / Down")
       }
       (s as NSString).draw(
         in: NSRect(
@@ -2108,7 +2141,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       FileManager.default.isWritableFile(atPath: path)
     else {
       DispatchQueue.main.async { [weak self] in
-        self?.showFileMessage("待整理文件夹不可用，请从菜单栏重新选择。")
+        self?.showFileMessage(ui("待整理文件夹不可用，请从菜单栏重新选择。", "Inbox unavailable. Choose another folder from the menu bar."))
       }
       return nil
     }
@@ -2125,7 +2158,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let image = fileIcon(first)
     ops.move(sources, to: destination, didMoveAll: { [weak self] in
       self?.showInboxReceipt(image)
-    }, done: feedback("移动到待整理", count: sources.count))
+    }, done: feedback(ui("移动到待整理", "Move to Inbox"), count: sources.count))
   }
 
   private func files(_ pb: NSPasteboard) -> [URL] {
@@ -2178,14 +2211,14 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     do {
       let accepted = try BrowserDrop.receive(pb, to: destination) { [weak self] saved in
         guard let self else { return }
-        guard saved else { self.showFileMessage("拖入失败，请检查来源文件和目标文件夹"); return }
+        guard saved else { self.showFileMessage(ui("拖入失败，请检查来源文件和目标文件夹", "Drop failed. Check the source and destination.")); return }
         self.reload()
         if inInbox, let image = self.menuSymbol("doc.fill") { self.showInboxReceipt(image) }
       }
-      if !accepted { showFileMessage("未收到可保存的文件或图片") }
+      if !accepted { showFileMessage(ui("未收到可保存的文件或图片", "No supported files or images received")) }
       return accepted
     } catch {
-      showFileMessage("无法准备接收文件，请检查目标文件夹和可用空间")
+      showFileMessage(ui("无法准备接收文件，请检查目标文件夹和可用空间", "Cannot receive files. Check the destination and free space."))
       return false
     }
   }
@@ -2238,7 +2271,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         let image = inbox == nil ? nil : sources.first.map(fileIcon)
         ops.copy(sources, to: target, didCopyAll: { [weak self] in
           if let image { self?.showInboxReceipt(image) }
-        }, done: feedback("复制", count: sources.count))
+        }, done: feedback(ui("复制", "Copy"), count: sources.count))
         return true
       }
       if let inbox {
@@ -2246,7 +2279,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         return true
       }
       if let target = eligibleFolder(at: p) {
-        ops.move(sources, to: target, done: feedback("移动", count: sources.count))
+        ops.move(sources, to: target, done: feedback(ui("移动", "Move"), count: sources.count))
         return true
       }
       if isListMode || searchField != nil { return false }
@@ -2267,7 +2300,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       guard let target = Self.desktopDropDestination(
         current: root, configured: UserDefaults.standard.object(forKey: Self.desktopDropPathKey))
       else {
-        showFileMessage("桌面拖入目录不可用，请在设置中重新选择或恢复默认。")
+        showFileMessage(ui("桌面拖入目录不可用，请在设置中重新选择或恢复默认。", "Drop destination unavailable. Choose another or reset it in Settings."))
         return false
       }
       destination = target
@@ -2280,14 +2313,14 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     case .unsupported: return false
     }
     guard !incoming.isEmpty else {
-      showFileMessage("无法读取拖入的本地文件")
+      showFileMessage(ui("无法读取拖入的本地文件", "Unable to read dropped files"))
       return false
     }
     let image = inbox == nil ? nil : incoming.first.map(fileIcon)
     if operation == .copy {
       ops.copy(incoming, to: destination, didCopyAll: { [weak self] in
         if let image { self?.showInboxReceipt(image) }
-      }, done: feedback("复制", count: incoming.count))
+      }, done: feedback(ui("复制", "Copy"), count: incoming.count))
       return true
     }
     let moved = ops.moveExternalDrop(incoming, to: destination)
@@ -2306,7 +2339,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let name = url.lastPathComponent
     let font = NSFont.menuFont(ofSize: 0)
     func fits(_ text: String) -> Bool {
-      ("压缩“" + text + "”" as NSString).size(withAttributes: [.font: font]).width <= 155
+      (ui("压缩“", "Compress “") + text + "”" as NSString).size(withAttributes: [.font: font]).width <= 155
     }
     if fits(name) { return name }
     let chars = Array(name)
@@ -2340,6 +2373,13 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       picker.show(relativeTo: anchor, of: self, preferredEdge: .maxY)
     }
   }
+  private(set) var trackingContextMenu = false
+  private func showContextMenu(_ menu: NSMenu, event: NSEvent) {
+    trackingContextMenu = true
+    defer { trackingContextMenu = false }
+    NSMenu.popUpContextMenu(menu, with: event, for: self)
+  }
+
   override func rightMouseDown(with e: NSEvent) {
     cancelPendingRename()
     focus()
@@ -2348,7 +2388,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       let menu = columnsMenu()
       menu.addItem(.separator())
       addListBackgroundItem(to: menu)
-      NSMenu.popUpContextMenu(menu, with: e, for: self)
+      showContextMenu(menu, event: e)
       return
     }
     if let u = item(convert(e.locationInWindow, from: nil)) {
@@ -2365,34 +2405,34 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     }
     let targets = chosen
     if !targets.isEmpty {
-      add("打开", #selector(openItems), icon: "arrow.up.right.square")
+      add(ui("打开", "Open"), #selector(openItems), icon: "arrow.up.right.square")
       appendOpenWith(to: m, urls: targets)
       m.addItem(.separator())
-      if inboxPath != nil { add("移动到待整理", #selector(moveToInbox), icon: "tray.and.arrow.down") }
-      add("移到废纸篓", #selector(discard), icon: "trash")
+      if inboxPath != nil { add(ui("移动到待整理", "Move to Inbox"), #selector(moveToInbox), icon: "tray.and.arrow.down") }
+      add(ui("移到废纸篓", "Move to Trash"), #selector(discard), icon: "trash")
       m.addItem(.separator())
-      add("显示简介", #selector(showItemInfo), icon: "info.circle")
+      add(ui("显示简介", "Get Info"), #selector(showItemInfo), icon: "info.circle")
       if targets.count == 1 {
-        add("重新命名", #selector(renameItem), icon: "pencil")
+        add(ui("重新命名", "Rename"), #selector(renameItem), icon: "pencil")
       } else {
-        add("批量重命名…", #selector(batchRename), icon: "pencil")
+        add(ui("批量重命名…", "Batch Rename…"), #selector(batchRename), icon: "pencil")
       }
-      add("用所选项目新建文件夹…", #selector(groupSelection), icon: "folder.badge.plus")
-      if ops.canUndo { add("撤销上次移动或改名", #selector(undoFiles), icon: "arrow.uturn.backward") }
+      add(ui("用所选项目新建文件夹…", "New Folder with Selection…"), #selector(groupSelection), icon: "folder.badge.plus")
+      if ops.canUndo { add(ui("撤销上次移动或改名", "Undo Last Move or Rename"), #selector(undoFiles), icon: "arrow.uturn.backward") }
       let compressTitle =
         targets.count == 1
-        ? "压缩“" + compressionName(targets[0]) + "”"
-        : "压缩 \(targets.count) 个项目"
+        ? ui("压缩“", "Compress “") + compressionName(targets[0]) + "”"
+        : ui("压缩 \(targets.count) 个项目", "Compress \(targets.count) Items")
       add(compressTitle, #selector(compressItems), icon: "archivebox")
-      add("创建副本", #selector(duplicateItems), icon: "plus.square.on.square")
-      add("在访达中显示", #selector(reveal), icon: "folder")
+      add(ui("创建副本", "Duplicate"), #selector(duplicateItems), icon: "plus.square.on.square")
+      add(ui("在访达中显示", "Show in Finder"), #selector(reveal), icon: "folder")
       m.addItem(.separator())
-      add("拷贝", #selector(copyItems), icon: "doc.on.doc")
-      add("拷贝文件路径", #selector(copyPaths), icon: "link")
-      add("共享…", #selector(requestShare), icon: "square.and.arrow.up")
+      add(ui("拷贝", "Copy"), #selector(copyItems), icon: "doc.on.doc")
+      add(ui("拷贝文件路径", "Copy File Path"), #selector(copyPaths), icon: "link")
+      add(ui("共享…", "Share…"), #selector(requestShare), icon: "square.and.arrow.up")
       let serviceItem = appendThirdPartyActions(to: m, urls: targets)
       shareRequested = false
-      NSMenu.popUpContextMenu(m, with: e, for: self)
+      showContextMenu(m, event: e)
       if shareRequested {
         shareRequested = false
         showSharePicker(targets, at: hit)
@@ -2401,38 +2441,38 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       return
     }
     if !parents.isEmpty {
-      add("返回上一级", #selector(upDirectory), icon: "arrow.up")
-      add("返回桌面", #selector(backToRoot), icon: "desktopcomputer")
+      add(ui("返回上一级", "Go Up"), #selector(upDirectory), icon: "arrow.up")
+      add(ui("返回桌面", "Back to Desktop"), #selector(backToRoot), icon: "desktopcomputer")
       m.addItem(.separator())
     }
     checkCut()
     if !files(.general).isEmpty {
-      add(cutSet.isEmpty ? "粘贴项目" : "移动剪切的项目到此处", #selector(pasteItems), icon: "doc.on.clipboard")
+      add(cutSet.isEmpty ? ui("粘贴项目", "Paste Items") : ui("移动剪切的项目到此处", "Move Cut Items Here"), #selector(pasteItems), icon: "doc.on.clipboard")
       if cutSet.isEmpty {
-        add("移动项目到此处", #selector(moveClipboard), icon: "arrow.right.square")
+        add(ui("移动项目到此处", "Move Items Here"), #selector(moveClipboard), icon: "arrow.right.square")
       }
     }
-    if ops.canUndo { add("撤销上次移动或改名", #selector(undoFiles), icon: "arrow.uturn.backward") }
-    add("新建文件夹", #selector(newFolder), icon: "folder.badge.plus")
+    if ops.canUndo { add(ui("撤销上次移动或改名", "Undo Last Move or Rename"), #selector(undoFiles), icon: "arrow.uturn.backward") }
+    add(ui("新建文件夹", "New Folder"), #selector(newFolder), icon: "folder.badge.plus")
     if !urls.isEmpty {
-      add(isListMode ? "全选当前结果" : "全选本页", #selector(selectCurrentPage), icon: "checkmark.square")
+      add(isListMode ? ui("全选当前结果", "Select All Results") : ui("全选本页", "Select This Page"), #selector(selectCurrentPage), icon: "checkmark.square")
       m.items.last?.keyEquivalent = "a"
       m.items.last?.keyEquivalentModifierMask = .command
       if !isListMode && pages > 1 {
-        add("全选所有页", #selector(selectAllResults), icon: "checkmark.square.on.square")
+        add(ui("全选所有页", "Select All Pages"), #selector(selectAllResults), icon: "checkmark.square.on.square")
         m.items.last?.keyEquivalent = "a"
         m.items.last?.keyEquivalentModifierMask = [.command, .option]
       }
     }
-    let searchTitle = isListMode ? "搜索当前列表" : "搜索桌面图标"
-    add(searchField == nil ? searchTitle : "关闭搜索", #selector(toggleSearch), icon: "magnifyingglass")
+    let searchTitle = isListMode ? ui("搜索当前列表", "Search List") : ui("搜索桌面图标", "Search Icons")
+    add(searchField == nil ? searchTitle : ui("关闭搜索", "Close Search"), #selector(toggleSearch), icon: "magnifyingglass")
     if let item = m.items.last { searchShortcut?.configureMenuItem(item) }
     m.addItem(.separator())
     add(
-      isListMode ? "切换为图标" : "切换为列表", #selector(toggleListMode),
+      isListMode ? ui("切换为图标", "Switch to Icon View") : ui("切换为列表", "Switch to List View"), #selector(toggleListMode),
       icon: isListMode ? "square.grid.2x2" : "list.bullet")
     if isListMode {
-      let parent = m.addItem(withTitle: "显示列", action: nil, keyEquivalent: "")
+      let parent = m.addItem(withTitle: ui("显示列", "Show Columns"), action: nil, keyEquivalent: "")
       parent.image = menuSymbol("rectangle.split.3x1")
       parent.submenu = columnsMenu()
       addListBackgroundItem(to: m)
@@ -2447,16 +2487,16 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       item.image = columnIcon(i)
       item.state = i == sortIndex ? .on : .off
     }
-    let parent = m.addItem(withTitle: "排序方式", action: nil, keyEquivalent: "")
+    let parent = m.addItem(withTitle: ui("排序方式", "Sort By"), action: nil, keyEquivalent: "")
     parent.image = menuSymbol("arrow.up.arrow.down")
     parent.submenu = sortMenu
     if !isListMode {
-      add("按名称整理", #selector(reset), icon: "textformat.abc")
-      add("放大图标", #selector(larger), icon: "plus.magnifyingglass")
-      add("缩小图标", #selector(smaller), icon: "minus.magnifyingglass")
+      add(ui("按名称整理", "Arrange by Name"), #selector(reset), icon: "textformat.abc")
+      add(ui("放大图标", "Larger Icons"), #selector(larger), icon: "plus.magnifyingglass")
+      add(ui("缩小图标", "Smaller Icons"), #selector(smaller), icon: "minus.magnifyingglass")
     }
-    add("刷新", #selector(reload), icon: "arrow.clockwise")
-    NSMenu.popUpContextMenu(m, with: e, for: self)
+    add(ui("刷新", "Refresh"), #selector(reload), icon: "arrow.clockwise")
+    showContextMenu(m, event: e)
   }
   override func validRequestor(
     forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?
@@ -2635,7 +2675,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let board = NSPasteboard.general
     board.clearContents()
     let ok = board.setString(paths.joined(separator: "\n"), forType: .string)
-    showFileMessage(ok ? "已拷贝 " + String(paths.count) + " 条文件路径" : "无法写入剪贴板")
+    showFileMessage(ok ? ui("已拷贝 \(paths.count) 条文件路径", "Paths copied: \(paths.count)") : ui("无法写入剪贴板", "Cannot write to the clipboard"))
   }
   private struct CutIdentity: Equatable {
     let device: dev_t
@@ -2667,11 +2707,11 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   private var finderCut: FinderPasteBridge?
   private enum CutOrigin { case desktop, finderShortcut }
   private var cutOrigin = CutOrigin.desktop
-  private var latestFinderCut = "等待访达 ⌃X 或 ⌘X"
+  private var latestFinderCut = ui("等待访达 ⌃X 或 ⌘X", "Waiting for ⌃X or ⌘X in Finder")
   var finderCutStatus: String {
-    guard FinderPasteBridge.enabled else { return "请在隐私与安全性 → 辅助功能中重新添加当前应用" }
-    guard finderCut?.isReady == true else { return "未连接访达，请检查辅助功能授权并重新开关" }
-    return "已连接 · " + latestFinderCut
+    guard FinderPasteBridge.enabled else { return ui("请在隐私与安全性 → 辅助功能中重新添加当前应用", "Re-add DeskFolder in Privacy & Security → Accessibility") }
+    guard finderCut?.isReady == true else { return ui("未连接访达，请检查辅助功能授权并重新开关", "Check Accessibility access and re-enable Finder cut.") }
+    return ui("已连接 · ", "Connected · ") + latestFinderCut
   }
 
   private func reportFinderCut(_ message: String) {
@@ -2681,15 +2721,15 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
 
   private func acceptFinderSelection(_ selection: [URL], generation: Int) {
     guard movingGeneration == nil, NSPasteboard.general.changeCount == generation else {
-      reportFinderCut("剪贴板或移动状态已变化，请重新剪切")
+      reportFinderCut(ui("剪贴板或移动状态已变化，请重新剪切", "Clipboard or move changed. Cut again."))
       return
     }
     writeFileClipboard(selection, cut: true, finderGeneration: generation, origin: .finderShortcut)
     if cutOrigin == .finderShortcut && cutOrder == selection
       && cutGeneration == NSPasteboard.general.changeCount && cutGeneration != generation {
-      reportFinderCut("访达已剪切 " + String(selection.count) + " 项 · 到目标位置按 ⌘V")
+      reportFinderCut(ui("访达已剪切 ", "Finder cut: ") + String(selection.count) + ui(" 项 · 到目标位置按 ⌘V", " · Press ⌘V at the destination"))
     } else {
-      reportFinderCut("无法登记剪切，请检查文件权限或剪贴板")
+      reportFinderCut(ui("无法登记剪切，请检查文件权限或剪贴板", "Unable to cut. Check permissions and the clipboard."))
     }
   }
 
@@ -2728,7 +2768,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         guard let self else { return }
         self.checkCut()
         if self.cutGeneration == generation && self.cutItemsByURL == originals {
-          self.reportFinderCut("原文件仍在，请检查访达移动进度")
+          self.reportFinderCut(ui("原文件仍在，请检查访达移动进度", "Originals remain. Check the move in Finder."))
         }
       }
     }
@@ -2822,7 +2862,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     if cut {
       for url in urls {
         guard let value = CutIdentity(url) else {
-          showFileMessage("无法确认原文件，请刷新后重试")
+          showFileMessage(ui("无法确认原文件，请刷新后重试", "Source unavailable. Refresh and try again."))
           return
         }
         identities[url] = value
@@ -2834,7 +2874,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     finderCut?.cancelPendingCopy()
     board.clearContents()
     guard board.writeObjects(urls as [NSURL]) else {
-      showFileMessage("无法写入剪贴板")
+      showFileMessage(ui("无法写入剪贴板", "Cannot write to the clipboard"))
       return
     }
     guard cut else { return }
@@ -2856,8 +2896,8 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     guard !files.isEmpty else { return }
     writeFileClipboard(files, cut: true)
     if cutOrder == files {
-      let hint = finderCut?.isReady != true ? "DeskFolder ⌘V · 访达 ⌥⌘V" : "DeskFolder 或访达文件区 ⌘V"
-      showFileMessage("已剪切 " + String(files.count) + " 项 · " + hint)
+      let hint = finderCut?.isReady != true ? ui("DeskFolder ⌘V · 访达 ⌥⌘V", "DeskFolder ⌘V · Finder ⌥⌘V") : ui("DeskFolder 或访达文件区 ⌘V", "⌘V in DeskFolder or Finder")
+      showFileMessage(ui("已剪切 ", "Cut: ") + String(files.count) + ui(" 项 · ", " · ") + hint)
     }
   }
   @objc private func copyItems() { writeFileClipboard(transferSelection, cut: false) }
@@ -2867,7 +2907,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     checkCut()
     let sources = selection.isEmpty ? cutOrder : transferSelection
     guard !sources.isEmpty else {
-      showFileMessage("请先选择要移动的项目")
+      showFileMessage(ui("请先选择要移动的项目", "Select items to move"))
       return
     }
     let useCut = cutGeneration != nil && Set(sources) == cutSet
@@ -2875,15 +2915,15 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     var original = [URL: CutIdentity]()
     for source in sources {
       guard let id = CutIdentity(source), !useCut || cutItemsByURL[source] == id else {
-        showFileMessage("源项目发生变化，请重新选择")
+        showFileMessage(ui("源项目发生变化，请重新选择", "Source changed. Select the items again."))
         return
       }
       original[source] = id
     }
     let panel = NSOpenPanel()
-    panel.title = "移动到文件夹"
-    panel.message = "为 " + String(sources.count) + " 个项目选择目标文件夹"
-    panel.prompt = "移动到此处"
+    panel.title = ui("移动到文件夹", "Move to Folder")
+    panel.message = ui("为 ", "Choose a destination for ") + String(sources.count) + ui(" 个项目选择目标文件夹", " items")
+    panel.prompt = ui("移动到此处", "Move Here")
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.allowsMultipleSelection = false
@@ -2891,7 +2931,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     NSApp.activate(ignoringOtherApps: true)
     guard panel.runModal() == .OK, let dest = panel.url else { return }
     guard sources.allSatisfy({ CutIdentity($0) == original[$0] }) else {
-      showFileMessage("源项目发生变化，已停止移动")
+      showFileMessage(ui("源项目发生变化，已停止移动", "Source changed. Move stopped."))
       checkCut()
       return
     }
@@ -2900,7 +2940,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         Set(sources) == cutSet
       else {
         checkCut()
-        showFileMessage("剪切状态已更改，请重新选择项目")
+        showFileMessage(ui("剪切状态已更改，请重新选择项目", "Cut changed. Select the items again."))
         return
       }
       pasteClipboard(forceMove: true, overrideDestination: dest)
@@ -2912,10 +2952,10 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         != target.path
     }
     guard !pending.isEmpty else {
-      showFileMessage("项目已在此文件夹，未移动")
+      showFileMessage(ui("项目已在此文件夹，未移动", "Items are already here."))
       return
     }
-    let finish = feedback("移动", count: pending.count)
+    let finish = feedback(ui("移动", "Move"), count: pending.count)
     ops.move(pending, to: dest) { [weak self] in
       finish()
       self?.checkCut()
@@ -2934,7 +2974,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
           self.selection == currentSelection else { return }
         self.pasteClipboard(forceMove: false, overrideDestination: overrideDestination)
       }) != true {
-        showFileMessage("访达剪切尚未确认，请回访达重新剪切")
+        showFileMessage(ui("访达剪切尚未确认，请回访达重新剪切", "Cut not confirmed. Cut again in Finder."))
       }
       return
     }
@@ -2955,18 +2995,18 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       destination = root
     }
     guard internalCut || forceMove else {
-      let done = feedback("复制", count: incoming.count)
+      let done = feedback(ui("复制", "Copy"), count: incoming.count)
       ops.paste(incoming, to: destination, moving: false) { _ in done() }
       return
     }
     guard generation != movingGeneration else {
-      showFileMessage("移动正在进行中")
+      showFileMessage(ui("移动正在进行中", "Move in progress"))
       return
     }
     var ids = [URL: CutIdentity]()
     for source in incoming {
       guard let id = CutIdentity(source), !internalCut || cutItemsByURL[source] == id else {
-        showFileMessage("源项目有变化，请重新选择后剪切")
+        showFileMessage(ui("源项目有变化，请重新选择后剪切", "Source changed. Select and cut again."))
         return
       }
       ids[source] = id
@@ -2981,7 +3021,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
           != dest.path
     }
     guard !actionable.isEmpty else {
-      showFileMessage("项目已在此文件夹，未移动")
+      showFileMessage(ui("项目已在此文件夹，未移动", "Items are already here."))
       return
     }
     guard board.changeCount == generation else {
@@ -2989,7 +3029,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       return
     }
     movingGeneration = generation
-    let action = siblings.isEmpty ? "移动" : siblings.count == actionable.count ? "创建副本" : "粘贴"
+    let action = siblings.isEmpty ? ui("移动", "Move") : siblings.count == actionable.count ? ui("创建副本", "Duplicate") : ui("粘贴", "Paste")
     let done = feedback(action, count: actionable.count)
     let finish: ([URL]) -> Void = { [weak self] completed in
       done()
@@ -3012,7 +3052,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
         self.writeFileClipboard(remaining, cut: internalCut,
           finderGeneration: internalCut && self.cutOrigin != .desktop ? generation : nil,
           origin: self.cutOrigin)
-        self.showFileMessage("仍有 " + String(remaining.count) + " 项未处理")
+        self.showFileMessage(ui("仍有 \(remaining.count) 项未处理", "Items remaining: \(remaining.count)"))
       }
     }
     if overrideDestination != nil {
@@ -3025,7 +3065,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   }
   @objc private func discard() {
     let entries = transferSelection
-    if !entries.isEmpty { ops.trash(entries, done: feedback("移到废纸篓", count: entries.count)) }
+    if !entries.isEmpty { ops.trash(entries, done: feedback(ui("移到废纸篓", "Move to Trash"), count: entries.count)) }
   }
   @objc private func undoFiles() {
     guard ops.canUndo else { return }
@@ -3042,13 +3082,13 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     let entries = transferSelection
     guard let root = folder, !entries.isEmpty else { return }
     let prompt = NSAlert()
-    prompt.messageText = "用所选的 \(entries.count) 个项目新建文件夹"
-    prompt.informativeText = "项目将移入“\(root.lastPathComponent)”中的新文件夹。"
+    prompt.messageText = ui("用所选的 \(entries.count) 个项目新建文件夹", "New Folder with \(entries.count) Items")
+    prompt.informativeText = ui("项目将移入“\(root.lastPathComponent)”中的新文件夹。", "Items will move into a new folder in “\(root.lastPathComponent)”.")
     let field = FileNameField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-    field.stringValue = "未命名文件夹"
+    field.stringValue = ui("未命名文件夹", "untitled folder")
     prompt.accessoryView = field
-    prompt.addButton(withTitle: "新建并移动")
-    prompt.addButton(withTitle: "取消")
+    prompt.addButton(withTitle: ui("新建并移动", "Create and Move"))
+    prompt.addButton(withTitle: ui("取消", "Cancel"))
     prompt.window.initialFirstResponder = field
     guard prompt.runModal() == .alertFirstButtonReturn else { return }
     ops.group(entries, in: root, name: field.stringValue) { [weak self] result in
@@ -3068,7 +3108,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     endSearch()
     guard let root = folder else { return }
     for i in 1...9999 {
-      let u = root.appendingPathComponent(i == 1 ? "未命名文件夹" : "未命名文件夹 \(i)", isDirectory: true)
+      let u = root.appendingPathComponent(i == 1 ? ui("未命名文件夹", "untitled folder") : ui("未命名文件夹 \(i)", "untitled folder \(i)"), isDirectory: true)
       do {
         try FileManager.default.createDirectory(at: u, withIntermediateDirectories: false)
         reload()
@@ -3202,7 +3242,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       checkCut()
       if cutGeneration != nil {
         forgetCut()
-        showFileMessage("已取消剪切标记")
+        showFileMessage(ui("已取消剪切标记", "Cut canceled"))
       } else {
         selection = []
         needsDisplay = true

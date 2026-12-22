@@ -96,9 +96,11 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var hidden = false
   private let hoverRevealKey = "DeskFolderRevealListOnHover"
   private var hoverRevealTimer: Timer?
+  private var hoverGate = HoverGate()
+  private var idleDragGeneration = NSPasteboard(name: .drag).changeCount
   private var keepListVisibleUntilPointerEnters = false
   private let hoverReveal = NSButton(
-    checkboxWithTitle: "鼠标移入列表区域时显示，移出时隐藏", target: nil, action: nil)
+    checkboxWithTitle: ui("鼠标移入列表区域时显示，移出时隐藏", "Show the list on desktop hover and hide it on exit"), target: nil, action: nil)
   private let shortcutKey = "DeskFolderDesktopVisibilityShortcut"
   private var visibilityShortcut: DesktopVisibilityShortcut?
   private var visibilityHotKey: DesktopVisibilityHotKey?
@@ -109,30 +111,31 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var shortcutMonitor: Any?
   private var shortcutStatusMessage = ""
   private var searchShortcutStatusMessage = ""
-  private let recordShortcut = NSButton(title: "录制快捷键…", target: nil, action: nil)
-  private let clearShortcut = NSButton(title: "清除", target: nil, action: nil)
+  private let recordShortcut = NSButton(title: ui("录制快捷键…", "Record Shortcut…"), target: nil, action: nil)
+  private let clearShortcut = NSButton(title: ui("清除", "Clear"), target: nil, action: nil)
   private let shortcutStatus = NSTextField(labelWithString: "")
-  private let recordSearchShortcut = NSButton(title: "录制快捷键…", target: nil, action: nil)
-  private let clearSearchShortcut = NSButton(title: "清除", target: nil, action: nil)
-  private let resetSearchShortcut = NSButton(title: "恢复默认", target: nil, action: nil)
+  private let recordSearchShortcut = NSButton(title: ui("录制快捷键…", "Record Shortcut…"), target: nil, action: nil)
+  private let clearSearchShortcut = NSButton(title: ui("清除", "Clear"), target: nil, action: nil)
+  private let resetSearchShortcut = NSButton(title: ui("恢复默认", "Reset"), target: nil, action: nil)
   private let searchShortcutStatus = NSTextField(labelWithString: "")
   private let pathLabel = NSTextField(labelWithString: "")
-  private let visibility = NSButton(title: "显示桌面", target: nil, action: nil)
-  private let openButton = NSButton(title: "在访达中打开", target: nil, action: nil)
-  private let login = NSButton(checkboxWithTitle: "登录时启动", target: nil, action: nil)
+  private let visibility = NSButton(title: ui("显示桌面", "Show Desktop"), target: nil, action: nil)
+  private let openButton = NSButton(title: ui("在访达中打开", "Open in Finder"), target: nil, action: nil)
+  private let login = NSButton(checkboxWithTitle: ui("登录时启动", "Launch at login"), target: nil, action: nil)
   private let finderMove = NSButton(
-    checkboxWithTitle: "启用访达文件剪切", target: nil, action: nil)
+    checkboxWithTitle: ui("启用访达文件剪切", "Enable cut and paste in Finder"), target: nil, action: nil)
   private let finderStatus = NSTextField(labelWithString: "")
   private let desktopDrops = NSButton(
-    checkboxWithTitle: "在整个桌面识别文件拖入", target: nil, action: nil)
+    checkboxWithTitle: ui("在整个桌面识别文件拖入", "Accept file drops across the desktop"), target: nil, action: nil)
   private let dropPath = NSTextField(labelWithString: "")
-  private let resetDropPath = NSButton(title: "恢复默认", target: nil, action: nil)
+  private let resetDropPath = NSButton(title: ui("恢复默认", "Reset"), target: nil, action: nil)
   private var appName: String {
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "文件夹桌面"
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ui("文件夹桌面", "DeskFolder")
   }
 
   @MainActor static func main() {
     let app = NSApplication.shared
+    Interface.applyAppearance()
     let delegate = DeskFolderApp()
     app.setActivationPolicy(.accessory)
     app.delegate = delegate
@@ -140,7 +143,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    NSApp.servicesMenu = NSMenu(title: "系统服务")
+    NSApp.servicesMenu = NSMenu(title: ui("系统服务", "Services"))
     NSApp.registerServicesMenuSendTypes(DesktopView.serviceTypes, returnTypes: [])
     bar = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let menu = NSMenu()
@@ -170,7 +173,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     {
       visibilityShortcut = shortcut
       visibilityHotKey = registerVisibilityHotKey(shortcut)
-      if visibilityHotKey == nil { shortcutStatusMessage = "快捷键不可用，请重新录制。" }
+      if visibilityHotKey == nil { shortcutStatusMessage = ui("快捷键不可用，请重新录制。", "Shortcut unavailable. Record a different one.") }
     }
     if let data = prefs.data(forKey: searchShortcutKey) {
       let saved = try? JSONDecoder().decode(DesktopVisibilityShortcut.self, from: data)
@@ -281,26 +284,59 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       hoverRevealTimer?.invalidate()
       hoverRevealTimer = nil
       keepListVisibleUntilPointerEnters = false
+      hoverGate = HoverGate()
       if !hidden && folder != nil { surface?.orderFrontRegardless() }
       return
     }
     if hoverRevealTimer == nil {
       // Poll the screen position so an ordered-out window never catches clicks.
-      hoverRevealTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+      let timer = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
         self?.updateHoverReveal()
       }
+      hoverRevealTimer = timer
+      RunLoop.main.add(timer, forMode: .common)
     }
     updateHoverReveal()
   }
 
+  // Only window geometry is needed. No window images, titles, or Accessibility access.
+  private func uncoveredDesktop(at point: NSPoint, dragging: Bool) -> Bool {
+    guard let screen = NSScreen.screens.first,
+      let records = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+        kCGNullWindowID) as? [[String: Any]] else { return false }
+    let location = CGPoint(x: point.x, y: screen.frame.maxY - point.y)
+    for row in records {
+      guard let layer = row[kCGWindowLayer as String] as? Int, layer >= 0, (!dragging || layer == 0),
+        (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+        let bounds = row[kCGWindowBounds as String] as? [String: Any],
+        let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+      else { continue }
+      if rect.contains(location) { return false }
+    }
+    return true
+  }
+
   private func updateHoverReveal() {
     guard usesHoverReveal, let surface else { return }
-    let inside = surface.frame.contains(NSEvent.mouseLocation)
-    if inside { keepListVisibleUntilPointerEnters = false }
-    let interacting = surface.attachedSheet != nil || NSApp.modalWindow != nil
-      || NSEvent.pressedMouseButtons != 0 || canvas?.isReceivingFileDrag == true
-      || canvas?.isPreviewing == true
-    let shouldShow = inside || keepListVisibleUntilPointerEnters || (surface.isVisible && interacting)
+    let point = NSEvent.mouseLocation
+    let inside = surface.frame.contains(point)
+    let front = NSWorkspace.shared.frontmostApplication
+    let onDesktop = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier
+      || front?.bundleIdentifier == "com.apple.finder"
+    let buttons = NSEvent.pressedMouseButtons
+    let board = NSPasteboard(name: .drag)
+    if buttons == 0 { idleDragGeneration = board.changeCount }
+    let fileDrag = inside && buttons & 1 != 0 && board.changeCount != idleDragGeneration
+      && board.availableType(from: DesktopView.dropTypes) != nil
+    let clear = inside && (onDesktop || fileDrag)
+      && uncoveredDesktop(at: point, dragging: fileDrag)
+    let manual = keepListVisibleUntilPointerEnters
+    if clear && onDesktop { keepListVisibleUntilPointerEnters = false }
+    let holding = surface.isVisible && (surface.attachedSheet != nil || NSApp.modalWindow != nil
+      || (onDesktop && buttons != 0) || canvas?.isReceivingFileDrag == true
+      || canvas?.isPreviewing == true || canvas?.trackingContextMenu == true)
+    let shouldShow = hoverGate.visible(inside: inside, permitted: onDesktop && clear,
+      manual: manual, dragging: fileDrag && clear, holding: holding)
     guard shouldShow != surface.isVisible else { return }
     if shouldShow {
       updateSurfaceFrame()
@@ -350,14 +386,18 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   @objc private func activeAppChanged() {
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+      keepListVisibleUntilPointerEnters = false
+    }
+    updateHoverReveal()
     canvas?.refreshFinderCut()
     if settings?.isVisible == true { updateFinderStatus() }
   }
 
   private func updateFinderStatus() {
     finderStatus.stringValue = finderMove.state == .on
-      ? (canvas?.finderCutStatus ?? "请授权辅助功能")
-      : "开启后，访达和 DeskFolder 的两种视图都支持互通剪切"
+      ? (canvas?.finderCutStatus ?? ui("请授权辅助功能", "Allow Accessibility access"))
+      : ui("开启后，访达和 DeskFolder 的两种视图都支持互通剪切", "Use Cut and Paste between Finder and both DeskFolder views.")
     finderStatus.toolTip = finderStatus.stringValue
   }
 
@@ -462,9 +502,9 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       accessibilityDescription: appName)
     image?.isTemplate = true
     bar.button?.image = image
-    let status = shown ? "已显示" : (usesHoverReveal ? "等待鼠标移入列表" : "已隐藏")
+    let status = shown ? ui("已显示", "Visible") : (usesHoverReveal ? ui("等待鼠标移入列表", "Waiting for desktop hover") : ui("已隐藏", "Hidden"))
     bar.button?.toolTip = appName + " · " + status
-    visibility.title = !hidden && folder != nil ? "隐藏桌面" : "显示桌面"
+    visibility.title = !hidden && folder != nil ? ui("隐藏桌面", "Hide Desktop") : ui("显示桌面", "Show Desktop")
     visibility.isEnabled = folder != nil
   }
 
@@ -473,23 +513,23 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     hoverReveal.state = prefs.bool(forKey: hoverRevealKey) ? .on : .off
     updateShortcutControls()
     pathLabel.stringValue =
-      folder.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "请选择要显示在桌面上的文件夹"
+      folder.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? ui("请选择要显示在桌面上的文件夹", "Choose a folder to display on your desktop")
     pathLabel.toolTip = folder?.path
     openButton.isEnabled = folder != nil
     let status = SMAppService.mainApp.status
     login.state = status == .enabled || status == .requiresApproval ? .on : .off
     finderMove.state = prefs.bool(forKey: FinderPasteBridge.preference) ? .on : .off
-    finderMove.title = "启用访达文件剪切"
-      + (finderMove.state == .on && !AXIsProcessTrusted() ? "（待授权辅助功能）" : "")
+    finderMove.title = ui("启用访达文件剪切", "Enable cut and paste in Finder")
+      + (finderMove.state == .on && !AXIsProcessTrusted() ? ui("（待授权辅助功能）", " (Accessibility required)") : "")
     updateFinderStatus()
     desktopDrops.state = prefs.bool(forKey: DesktopView.wholeDesktopDropKey) ? .on : .off
     let target = prefs.object(forKey: DesktopView.desktopDropPathKey)
     let path = target as? String
     dropPath.stringValue = path.map { ($0 as NSString).abbreviatingWithTildeInPath }
-      ?? (target == nil ? "当前浏览的文件夹" : "无效目录，请重新选择")
+      ?? (target == nil ? ui("当前浏览的文件夹", "Current folder") : ui("无效目录，请重新选择", "Invalid folder. Choose another."))
     dropPath.toolTip = path
     resetDropPath.isEnabled = target != nil
-    login.title = status == .requiresApproval ? "登录时启动（等待系统批准）" : "登录时启动"
+    login.title = status == .requiresApproval ? ui("登录时启动（等待系统批准）", "Launch at login (awaiting approval)") : ui("登录时启动", "Launch at login")
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -504,29 +544,29 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       item.isEnabled = enabled && action != nil
       menu.addItem(item)
     }
-    entry(folder.map { String($0.lastPathComponent.prefix(36)) } ?? "未选择文件夹", nil, "folder")
+    entry(folder.map { String($0.lastPathComponent.prefix(36)) } ?? ui("未选择文件夹", "No folder selected"), nil, "folder")
     menu.addItem(.separator())
-    entry(hidden ? "显示桌面" : "隐藏桌面", #selector(toggle), hidden ? "eye" : "eye.slash", folder != nil)
-    entry("选择文件夹…", #selector(choose), "folder.badge.plus")
+    entry(hidden ? ui("显示桌面", "Show Desktop") : ui("隐藏桌面", "Hide Desktop"), #selector(toggle), hidden ? "eye" : "eye.slash", folder != nil)
+    entry(ui("选择文件夹…", "Choose Folder…"), #selector(choose), "folder.badge.plus")
     addFolderMenus(to: menu)
-    entry("在访达中打开", #selector(open), "arrow.up.forward.square", folder != nil)
+    entry(ui("在访达中打开", "Open in Finder"), #selector(open), "arrow.up.forward.square", folder != nil)
     menu.addItem(.separator())
     let list = canvas?.isListMode == true
-    entry("图标视图", #selector(showIcons), "square.grid.2x2", canvas != nil, "1")
+    entry(ui("图标视图", "Icon View"), #selector(showIcons), "square.grid.2x2", canvas != nil, "1")
     menu.items.last?.state = list ? .off : .on
-    entry("列表视图", #selector(showList), "list.bullet", canvas != nil, "2")
+    entry(ui("列表视图", "List View"), #selector(showList), "list.bullet", canvas != nil, "2")
     menu.items.last?.state = list ? .on : .off
     if list {
-      entry("不透明背景", #selector(toggleListBackground), "rectangle.fill")
+      entry(ui("不透明背景", "Opaque Background"), #selector(toggleListBackground), "rectangle.fill")
       menu.items.last?.state = canvas?.hasOpaqueListBackground == true ? .on : .off
     }
     if desktopSearchAvailable {
-      entry(list ? "搜索当前列表" : "搜索桌面图标", #selector(toggleDesktopSearch(_:)), "magnifyingglass")
+      entry(list ? ui("搜索当前列表", "Search List") : ui("搜索桌面图标", "Search Icons"), #selector(toggleDesktopSearch(_:)), "magnifyingglass")
       if let item = menu.items.last { canvas?.searchShortcut?.configureMenuItem(item) }
     }
     menu.addItem(.separator())
-    entry("设置…", #selector(showSettings), "gearshape", true, ",")
-    entry("退出" + appName, #selector(quit), "power", true, "q")
+    entry(ui("设置…", "Settings…"), #selector(showSettings), "gearshape", true, ",")
+    entry(ui("退出", "Quit ") + appName, #selector(quit), "power", true, "q")
   }
 
   @objc private func showIcons() {
@@ -582,11 +622,11 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
     let starred = NSMenu()
     starred.autoenablesItems = false
-    add(menu, "常用文件夹", "star").submenu = starred
+    add(menu, ui("常用文件夹", "Favorites"), "star").submenu = starred
     let paths = favorites
     let current = folder?.path
     let saved = current.map(paths.contains) ?? false
-    add(starred, saved ? "取消收藏当前文件夹" : "收藏当前文件夹", saved ? "star.slash" : "star",
+    add(starred, saved ? ui("取消收藏当前文件夹", "Remove Current Folder from Favorites") : ui("收藏当前文件夹", "Add Current Folder to Favorites"), saved ? "star.slash" : "star",
       #selector(toggleFavorite)).isEnabled = current != nil
     if !paths.isEmpty {
       starred.addItem(.separator())
@@ -605,15 +645,15 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         }
       }
       starred.addItem(.separator())
-      add(starred, "移除收藏", "star.slash").submenu = remove
+      add(starred, ui("移除收藏", "Remove Favorite"), "star.slash").submenu = remove
     }
     let inbox = NSMenu()
-    add(menu, "待整理", "tray").submenu = inbox
-    add(inbox, "选择待整理文件夹…", "folder.badge.plus", #selector(chooseInbox))
+    add(menu, ui("待整理", "Inbox"), "tray").submenu = inbox
+    add(inbox, ui("选择待整理文件夹…", "Choose Inbox Folder…"), "folder.badge.plus", #selector(chooseInbox))
     if let path = prefs.string(forKey: inboxKey) {
       let name = URL(fileURLWithPath: path, isDirectory: true).lastPathComponent
-      add(inbox, "打开「" + String(name.prefix(28)) + "」", "folder", #selector(openInbox)).toolTip = path
-      add(inbox, "取消设置", "xmark.circle", #selector(clearInbox))
+      add(inbox, ui("打开「", "Open “") + String(name.prefix(28)) + ui("」", "”"), "folder", #selector(openInbox)).toolTip = path
+      add(inbox, ui("取消设置", "Clear Inbox Folder"), "xmark.circle", #selector(clearInbox))
     }
   }
 
@@ -634,9 +674,9 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   @objc private func chooseInbox() {
-    guard let choice = pickFolder("选择待整理文件夹") else { return }
+    guard let choice = pickFolder(ui("选择待整理文件夹", "Choose Inbox Folder")) else { return }
     guard validFolder(choice.path), FileManager.default.isWritableFile(atPath: choice.path) else {
-      alert("无法读写所选文件夹，请检查访问权限。")
+      alert(ui("无法读写所选文件夹，请检查访问权限。", "Check read and write access to the selected folder."))
       return
     }
     prefs.set(choice.path, forKey: inboxKey)
@@ -645,7 +685,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   @objc private func openInbox() {
     guard let path = prefs.string(forKey: inboxKey) else { return }
     if !validFolder(path) || !NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true)) {
-      alert("无法打开待整理文件夹，请检查位置或重新选择。")
+      alert(ui("无法打开待整理文件夹，请检查位置或重新选择。", "Unable to open the inbox. Check its location or choose another folder."))
     }
   }
 
@@ -655,9 +695,9 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   @objc private func chooseDropPath() {
-    guard let choice = pickFolder("选择列表外桌面拖入的目标文件夹") else { return }
+    guard let choice = pickFolder(ui("选择列表外桌面拖入的目标文件夹", "Choose a Destination for Drops Outside the List")) else { return }
     guard DesktopView.desktopDropDestination(current: choice, configured: choice.path) != nil else {
-      alert("无法读写所选文件夹，请检查访问权限。")
+      alert(ui("无法读写所选文件夹，请检查访问权限。", "Check read and write access to the selected folder."))
       return
     }
     prefs.set(choice.path, forKey: DesktopView.desktopDropPathKey)
@@ -674,7 +714,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   @objc private func choose() {
-    if let choice = pickFolder("选择桌面文件夹") { showFolder(choice) }
+    if let choice = pickFolder(ui("选择桌面文件夹", "Choose Desktop Folder")) { showFolder(choice) }
   }
 
   private func pickFolder(_ title: String) -> URL? {
@@ -684,7 +724,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     picker.canChooseFiles = false
     picker.allowsMultipleSelection = false
     picker.canCreateDirectories = true
-    picker.prompt = "选择"
+    picker.prompt = ui("选择", "Choose")
     picker.directoryURL = folder
     picker.title = title
     return picker.runModal() == .OK ? picker.url?.standardizedFileURL : nil
@@ -692,7 +732,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
   private func showFolder(_ choice: URL) {
     guard validFolder(choice.path) else {
-      alert("无法读取所选文件夹，请检查访问权限。")
+      alert(ui("无法读取所选文件夹，请检查访问权限。", "Check read access to the selected folder."))
       return
     }
     canvas?.closeQuickLook()
@@ -746,10 +786,10 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       shortcut: DesktopVisibilityShortcut?, message: String
     ) {
       let recording = recordingShortcut == kind
-      button.title = recording ? "取消录制" : "录制快捷键…"
-      let title = shortcut?.label ?? "未设置"
+      button.title = recording ? ui("取消录制", "Cancel Recording") : ui("录制快捷键…", "Record Shortcut…")
+      let title = shortcut?.label ?? ui("未设置", "Not set")
       if recording {
-        status.stringValue = message.isEmpty ? "按组合键，或按 Esc 取消。" : message
+        status.stringValue = message.isEmpty ? ui("按组合键，或按 Esc 取消。", "Press a shortcut or Esc to cancel.") : message
       } else {
         status.stringValue = message.isEmpty ? title : title + " · " + message
       }
@@ -760,7 +800,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     let startupConflict = searchShortcut?.conflicts(with: visibilityShortcut) == true
     updateRow(.search, recordSearchShortcut, searchShortcutStatus,
       shortcut: searchShortcut, message: startupConflict && searchShortcutStatusMessage.isEmpty
-      ? "与显示或隐藏快捷键冲突。" : searchShortcutStatusMessage)
+      ? ui("与显示或隐藏快捷键冲突。", "Conflicts with the desktop visibility shortcut.") : searchShortcutStatusMessage)
     clearShortcut.isEnabled = visibilityShortcut != nil
     clearSearchShortcut.isEnabled = searchShortcut != nil
   }
@@ -789,14 +829,14 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         } else if let shortcut = DesktopVisibilityShortcut(event: event) {
           self.finishShortcutRecording(with: shortcut)
         } else {
-          self.setShortcutMessage("请使用包含 ⌘、⌃ 或 ⌥ 的组合键。", for: kind)
+          self.setShortcutMessage(ui("请使用包含 ⌘、⌃ 或 ⌥ 的组合键。", "Include ⌘, ⌃ or ⌥ in the shortcut."), for: kind)
           self.updateShortcutControls()
         }
       }
       return nil
     }
     if shortcutMonitor == nil {
-      setShortcutMessage("无法开始录制。", for: kind)
+      setShortcutMessage(ui("无法开始录制。", "Could not start recording."), for: kind)
       finishShortcutRecording()
     }
     updateShortcutControls()
@@ -810,9 +850,9 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     if let shortcut, let kind {
       let other = kind == .visibility ? searchShortcut : visibilityShortcut
       if shortcut.conflicts(with: other) {
-        setShortcutMessage(kind == .visibility ? "与搜索快捷键冲突。" : "与显示或隐藏快捷键冲突。", for: kind)
+        setShortcutMessage(kind == .visibility ? ui("与搜索快捷键冲突。", "Conflicts with the search shortcut.") : ui("与显示或隐藏快捷键冲突。", "Conflicts with the desktop visibility shortcut."), for: kind)
       } else if shortcut.conflictsWithDesktopCommand {
-        setShortcutMessage("此组合键已用于文件操作或其他命令。", for: kind)
+        setShortcutMessage(ui("此组合键已用于文件操作或其他命令。", "This shortcut is already assigned to another command."), for: kind)
       } else if kind == .search {
         storeSearchShortcut(shortcut)
       } else if let registered = registerVisibilityHotKey(shortcut),
@@ -823,12 +863,12 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         prefs.set(data, forKey: shortcutKey)
         shortcutStatusMessage = ""
       } else {
-        shortcutStatusMessage = "组合键已被占用或不可用。"
+        shortcutStatusMessage = ui("组合键已被占用或不可用。", "Shortcut in use or unavailable.")
       }
     }
     if visibilityHotKey == nil, let visibilityShortcut {
       visibilityHotKey = registerVisibilityHotKey(visibilityShortcut)
-      if visibilityHotKey == nil { shortcutStatusMessage = "快捷键不可用，请重新录制。" }
+      if visibilityHotKey == nil { shortcutStatusMessage = ui("快捷键不可用，请重新录制。", "Shortcut unavailable. Record a different one.") }
     }
     updateSearchShortcut()
     updateShortcutControls()
@@ -873,7 +913,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     if recordingShortcut != nil { finishShortcutRecording() }
     let shortcut = DesktopVisibilityShortcut.defaultSearch
     if shortcut.conflicts(with: visibilityShortcut) {
-      searchShortcutStatusMessage = "默认 ⌘F 与显示或隐藏快捷键冲突。"
+      searchShortcutStatusMessage = ui("默认 ⌘F 与显示或隐藏快捷键冲突。", "⌘F conflicts with the desktop visibility shortcut.")
     } else {
       storeSearchShortcut(shortcut)
     }
@@ -889,7 +929,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       } else {
         try service.unregister()
       }
-    } catch { alert("登录项设置失败。\n" + error.localizedDescription) }
+    } catch { alert(ui("登录项设置失败。\n", "Could not update login items.\n") + error.localizedDescription) }
     updateControls()
   }
 
@@ -900,10 +940,56 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     alert.runModal()
   }
 
+  private let appearanceOptions = ["system", "light", "dark"]
+  private let languageOptions = ["system", "zh", "en"]
+
+  @objc private func chooseAppearance(_ button: NSPopUpButton) {
+    guard appearanceOptions.indices.contains(button.indexOfSelectedItem) else { return }
+    prefs.set(appearanceOptions[button.indexOfSelectedItem], forKey: Interface.appearanceKey)
+    Interface.applyAppearance()
+  }
+
+  @objc private func chooseLanguage(_ button: NSPopUpButton) {
+    guard languageOptions.indices.contains(button.indexOfSelectedItem) else { return }
+    prefs.set(languageOptions[button.indexOfSelectedItem], forKey: Interface.languageKey)
+    if recordingShortcut != nil { finishShortcutRecording() }
+    shortcutStatusMessage = ""
+    searchShortcutStatusMessage = ""
+    NSApp.servicesMenu?.title = ui("系统服务", "Services")
+    canvas?.refreshLanguage()
+    let oldWindow = settings
+    let origin = oldWindow?.frame.origin
+    settings = nil
+    oldWindow?.orderOut(nil)
+    showSettings()
+    if let origin { settings?.setFrameOrigin(origin) }
+    oldWindow?.close()
+  }
+
+  private func addPresentationControls(to window: NSWindow) {
+    func add(_ title: String, _ options: [String], _ values: [String], _ key: String,
+      _ action: Selector, x: CGFloat) {
+      let label = NSTextField(labelWithString: title)
+      label.frame = NSRect(x: x, y: 566, width: 190, height: 20)
+      let button = NSPopUpButton(frame: NSRect(x: x - 4, y: 534, width: 196, height: 28))
+      button.addItems(withTitles: options)
+      button.selectItem(at: values.firstIndex(of: prefs.string(forKey: key) ?? "") ?? 0)
+      button.target = self
+      button.action = action
+      window.contentView?.addSubview(label)
+      window.contentView?.addSubview(button)
+    }
+    let system = ui("跟随系统", "System")
+    add(ui("外观", "Appearance"), [system, ui("浅色", "Light"), ui("深色", "Dark")],
+      appearanceOptions, Interface.appearanceKey, #selector(chooseAppearance(_:)), x: 24)
+    add(ui("语言", "Language"), [system, "简体中文", "English"],
+      languageOptions, Interface.languageKey, #selector(chooseLanguage(_:)), x: 234)
+  }
+
   @objc private func showSettings() {
     if settings == nil {
       let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 444, height: 551),
+        contentRect: NSRect(x: 0, y: 0, width: 444, height: 606),
         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
       window.title =
         appName + " "
@@ -911,11 +997,19 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
           ?? "1.0")
       window.isReleasedWhenClosed = false
       window.delegate = self
-      let title = NSTextField(labelWithString: "桌面文件夹")
+      addPresentationControls(to: window)
+      openButton.title = ui("在访达中打开", "Open in Finder")
+      hoverReveal.title = ui("鼠标移入列表区域时显示，移出时隐藏", "Show the list on desktop hover and hide it on exit")
+      desktopDrops.title = ui("在整个桌面识别文件拖入", "Accept file drops across the desktop")
+      resetDropPath.title = ui("恢复默认", "Reset")
+      resetSearchShortcut.title = resetDropPath.title
+      clearShortcut.title = ui("清除", "Clear")
+      clearSearchShortcut.title = clearShortcut.title
+      let title = NSTextField(labelWithString: ui("桌面文件夹", "Desktop Folder"))
       title.font = .systemFont(ofSize: 17, weight: .semibold)
       title.frame = NSRect(x: 24, y: 263, width: 240, height: 26)
-      let chooseButton = NSButton(title: "选择文件夹…", target: self, action: #selector(choose))
-      chooseButton.frame = NSRect(x: 304, y: 258, width: 122, height: 34)
+      let chooseButton = NSButton(title: ui("选择文件夹…", "Choose Folder…"), target: self, action: #selector(choose))
+      chooseButton.frame = NSRect(x: 270, y: 258, width: 156, height: 34)
       pathLabel.font = .systemFont(ofSize: 13)
       pathLabel.textColor = .secondaryLabelColor
       pathLabel.lineBreakMode = .byTruncatingMiddle
@@ -923,13 +1017,13 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       desktopDrops.target = self
       desktopDrops.action = #selector(setDesktopDrops)
       desktopDrops.frame = NSRect(x: 22, y: 196, width: 390, height: 23)
-      let hint = NSTextField(labelWithString: "仅适用于列表外的桌面空白处。默认存入当前浏览的文件夹。")
+      let hint = NSTextField(labelWithString: ui("仅适用于列表外的桌面空白处。默认存入当前浏览的文件夹。", "Drops outside the list go to the current folder by default."))
       hint.font = .systemFont(ofSize: 12)
       hint.textColor = .secondaryLabelColor
       hint.frame = NSRect(x: 42, y: 171, width: 382, height: 20)
       dropPath.lineBreakMode = .byTruncatingMiddle
       dropPath.frame = NSRect(x: 42, y: 145, width: 378, height: 20)
-      let chooseDrop = NSButton(title: "选择拖入目录…", target: self, action: #selector(chooseDropPath))
+      let chooseDrop = NSButton(title: ui("选择拖入目录…", "Drop Folder…"), target: self, action: #selector(chooseDropPath))
       chooseDrop.frame = NSRect(x: 35, y: 104, width: 138, height: 34)
       resetDropPath.target = self
       resetDropPath.action = #selector(clearDropPath)
@@ -939,7 +1033,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       login.frame = NSRect(x: 22, y: 72, width: 390, height: 23)
       finderMove.target = self
       finderMove.action = #selector(setFinderMove)
-      finderMove.toolTip = "在访达文件区或 DeskFolder 按 ⌃X 或 ⌘X，到访达或 DeskFolder 的目标位置按 ⌘V。需要辅助功能。访达的剪切快捷键请只交给一个工具处理。"
+      finderMove.toolTip = ui("在访达文件区或 DeskFolder 按 ⌃X 或 ⌘X，到访达或 DeskFolder 的目标位置按 ⌘V。需要辅助功能。访达的剪切快捷键请只交给一个工具处理。", "Cut with ⌃X or ⌘X in Finder or DeskFolder, then press ⌘V at the destination. Requires Accessibility access. Use only one Finder cut utility at a time.")
       finderMove.frame = NSRect(x: 22, y: 128, width: 407, height: 23)
       finderStatus.font = .systemFont(ofSize: 12)
       finderStatus.textColor = .secondaryLabelColor
@@ -952,7 +1046,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       hoverReveal.target = self
       hoverReveal.action = #selector(setHoverReveal)
       hoverReveal.frame = NSRect(x: 22, y: 142, width: 407, height: 23)
-      let shortcutLabel = NSTextField(labelWithString: "显示或隐藏桌面的快捷键")
+      let shortcutLabel = NSTextField(labelWithString: ui("显示或隐藏桌面的快捷键", "Show or hide desktop"))
       shortcutLabel.frame = NSRect(x: 24, y: 115, width: 395, height: 19)
       recordShortcut.target = self
       recordShortcut.action = #selector(beginShortcutRecording(_:))
@@ -964,7 +1058,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       shortcutStatus.textColor = .secondaryLabelColor
       shortcutStatus.lineBreakMode = .byTruncatingTail
       shortcutStatus.frame = NSRect(x: 24, y: 59, width: 395, height: 20)
-      let searchShortcutLabel = NSTextField(labelWithString: "搜索快捷键（图标和列表通用）")
+      let searchShortcutLabel = NSTextField(labelWithString: ui("搜索快捷键（图标和列表通用）", "Search in icon and list views"))
       searchShortcutLabel.frame = NSRect(x: 24, y: 112, width: 395, height: 19)
       recordSearchShortcut.target = self
       recordSearchShortcut.action = #selector(beginShortcutRecording(_:))
@@ -987,7 +1081,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       openButton.frame = NSRect(x: 17, y: 17, width: 138, height: 34)
       visibility.target = self
       visibility.action = #selector(toggle)
-      visibility.frame = NSRect(x: 302, y: 17, width: 124, height: 34)
+      visibility.frame = NSRect(x: 272, y: 17, width: 154, height: 34)
       visibility.keyEquivalent = "\r"
       for view in [title, chooseButton, pathLabel, desktopDrops, hint, dropPath, chooseDrop,
         resetDropPath, finderMove, finderStatus, login, hoverReveal, shortcutLabel, recordShortcut,

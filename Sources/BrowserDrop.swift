@@ -88,7 +88,7 @@ enum BrowserDrop {
       for data in payloads {
         do {
           let ext = try imageExtension(data)
-          try FileOperations.writeImportedImage(data, name: "浏览器图像", typeExtension: ext, to: target.checked())
+          try FileOperations.writeImportedImage(data, name: ui("浏览器图像", "Browser Image"), typeExtension: ext, to: target.checked())
           DispatchQueue.main.async { completion(true) }
         } catch {
           DispatchQueue.main.async { completion(false) }

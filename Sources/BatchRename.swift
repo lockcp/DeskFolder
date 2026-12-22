@@ -5,10 +5,10 @@ struct RenameRule {
     case replace, prefix, suffix, number
     var title: String {
       switch self {
-      case .replace: return "替换文字"
-      case .prefix: return "添加前缀"
-      case .suffix: return "添加后缀"
-      case .number: return "按顺序编号"
+      case .replace: return ui("替换文字", "Replace Text")
+      case .prefix: return ui("添加前缀", "Add Prefix")
+      case .suffix: return ui("添加后缀", "Add Suffix")
+      case .number: return ui("按顺序编号", "Number Items")
       }
     }
   }
@@ -102,9 +102,9 @@ struct RenameRule {
   init(_ urls: [URL]) {
     self.urls = urls
     super.init()
-    alert.messageText = "批量重命名 · \(urls.count) 项"
-    alert.addButton(withTitle: "重命名")
-    alert.addButton(withTitle: "取消")
+    alert.messageText = ui("批量重命名 · \(urls.count) 项", "Batch Rename · \(urls.count)")
+    alert.addButton(withTitle: ui("重命名", "Rename"))
+    alert.addButton(withTitle: ui("取消", "Cancel"))
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 510, height: 374))
     mode.addItems(withTitles: RenameRule.Mode.allCases.map(\.title))
     mode.target = self
@@ -136,8 +136,8 @@ struct RenameRule {
   private var operation: RenameRule.Mode { RenameRule.Mode(rawValue: mode.indexOfSelectedItem) ?? .replace }
 
   @objc private func changeMode() {
-    text.placeholderString = operation == .number ? "名称前缀（可留空）" : (operation == .replace ? "查找文字" : "输入文字")
-    extra.placeholderString = operation == .number ? "起始编号" : "替换为（可留空）"
+    text.placeholderString = operation == .number ? ui("名称前缀（可留空）", "Name prefix (optional)") : (operation == .replace ? ui("查找文字", "Find") : ui("输入文字", "Enter text"))
+    extra.placeholderString = operation == .number ? ui("起始编号", "Start at") : ui("替换为（可留空）", "Replace with (optional)")
     extra.stringValue = operation == .number ? "1" : ""
     extra.isHidden = operation == .prefix || operation == .suffix
     update()
@@ -154,7 +154,7 @@ struct RenameRule {
     paragraph.tabStops = [NSTextTab(textAlignment: .left, location: paragraph.headIndent)]
     paragraph.paragraphSpacing = original ? 3 : 15
     paragraph.lineSpacing = 2
-    let label = original ? "原名\t" : "新名\t"
+    let label = original ? ui("原名\t", "Old\t") : ui("新名\t", "New\t")
     let line = NSMutableAttributedString(string: label, attributes: [
       .font: NSFont.systemFont(ofSize: 12, weight: .medium),
       .foregroundColor: NSColor.secondaryLabelColor,
@@ -197,16 +197,16 @@ struct RenameRule {
       invalid = invalid || bad
       let highlights = rule.highlights(for: url, renamed: name)
       let error: String?
-      if name.isEmpty && operation == .number { error = "请输入 0 至 999999999 的起始编号" }
-      else if name.isEmpty { error = "名称不能为空" }
-      else if conflict { error = "目标名称重复" }
-      else if name.utf8.count > 255 { error = "名称过长" }
-      else { error = bad ? "名称无效" : nil }
+      if name.isEmpty && operation == .number { error = ui("请输入 0 至 999999999 的起始编号", "Enter a starting number from 0 to 999999999") }
+      else if name.isEmpty { error = ui("名称不能为空", "Name required") }
+      else if conflict { error = ui("目标名称重复", "Duplicate name") }
+      else if name.utf8.count > 255 { error = ui("名称过长", "Name too long") }
+      else { error = bad ? ui("名称无效", "Invalid name") : nil }
       lines.append(previewLine(url.lastPathComponent, original: true, ranges: highlights.removed))
       lines.append(previewLine(name, original: false, ranges: highlights.added, error: error))
     }
     preview.textStorage?.setAttributedString(lines)
-    status.stringValue = invalid ? "请检查编号、名称或同名冲突" : "将更改 \(changes) 项，文件扩展名会保留"
+    status.stringValue = invalid ? ui("请检查编号、名称或同名冲突", "Check numbers, names, and conflicts") : ui("将更改 \(changes) 项，文件扩展名会保留", "Items to rename: \(changes). Extensions will be preserved.")
     alert.buttons.first?.isEnabled = !invalid && changes > 0
   }
 

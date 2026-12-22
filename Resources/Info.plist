@@ -2,6 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleIdentifier</key>
 	<string>local.deskcanvas.mac</string>
 	<key>CFBundleExecutable</key>
@@ -17,7 +24,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>76</string>
+	<string>77</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
@@ -27,16 +34,16 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>在访达显示简介，或读取你用剪切快捷键明确选中的文件。</string>
+	<string>在访达显示简介，或读取你用剪切快捷键明确选中的文件。 Show Get Info in Finder or read selected files when you use Cut.</string>
 	<key>NSDesktopFolderUsageDescription</key>
-	<string>读取你选择或拖入的桌面项目。</string>
+	<string>读取你选择或拖入的桌面项目。 Read desktop items you select or drop.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
-	<string>访问你选择或拖入的文稿。</string>
+	<string>访问你选择或拖入的文稿。 Access documents you select or drop.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>访问你选择或拖入的下载项目。</string>
+	<string>访问你选择或拖入的下载项目。 Access downloads you select or drop.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
-	<string>访问你选择的网络文件夹。</string>
+	<string>访问你选择的网络文件夹。 Access network folders you select.</string>
 	<key>NSRemovableVolumesUsageDescription</key>
-	<string>访问你选择的外接磁盘文件夹。</string>
+	<string>访问你选择的外接磁盘文件夹。 Access folders you select on external drives.</string>
 </dict>
 </plist>

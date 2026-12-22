@@ -43,7 +43,7 @@ extension DesktopView {
     let defaultApp = workspace.urlForApplication(toOpen: first)
     for app in candidates {
       let name = FileManager.default.displayName(atPath: app.path)
-      let title = app == defaultApp ? name + "（默认）" : name
+      let title = app == defaultApp ? name + ui("（默认）", " (default)") : name
       let item = choices.addItem(
         withTitle: title, action: #selector(openWithApplication(_:)), keyEquivalent: "")
       item.target = self
@@ -52,7 +52,7 @@ extension DesktopView {
       icon.size = NSSize(width: 16, height: 16)
       item.image = icon
     }
-    let openWith = menu.addItem(withTitle: "打开方式", action: nil, keyEquivalent: "")
+    let openWith = menu.addItem(withTitle: ui("打开方式", "Open With"), action: nil, keyEquivalent: "")
     openWith.image = menuSymbol("app.badge")
     openWith.submenu = choices
   }
@@ -77,7 +77,7 @@ extension DesktopView {
     menu.addItem(.separator())
     if let qspace {
       let item = menu.addItem(
-        withTitle: "用 \(qspace.name) 打开", action: #selector(openWithApplication(_:)),
+        withTitle: ui("用 \(qspace.name) 打开", "Open in \(qspace.name)"), action: #selector(openWithApplication(_:)),
         keyEquivalent: "")
       item.target = self
       let icon = NSWorkspace.shared.icon(forFile: qspace.url.path)
@@ -87,7 +87,7 @@ extension DesktopView {
         application: qspace.url, files: urls, openDirectories: true)
     }
     guard let services else { return nil }
-    let item = menu.addItem(withTitle: "系统服务", action: nil, keyEquivalent: "")
+    let item = menu.addItem(withTitle: ui("系统服务", "Services"), action: nil, keyEquivalent: "")
     item.image = menuSymbol("gearshape")
     item.submenu = services
     return item
@@ -127,7 +127,7 @@ extension DesktopView {
         end showfileinformation
         """
       guard let script = NSAppleScript(source: source) else {
-        self.showFileMessage("无法准备 Finder 的显示简介操作")
+        self.showFileMessage(ui("无法准备 Finder 的显示简介操作", "Could not prepare Finder’s Get Info command"))
         return
       }
       let paths = NSAppleEventDescriptor.list()
@@ -149,10 +149,10 @@ extension DesktopView {
       script.executeAppleEvent(request, error: &error)
       if let error {
         if error[NSAppleScript.errorNumber] as? Int == -1743 {
-          self.showFileMessage("请在系统设置的「隐私与安全性 → 自动化」中允许 DeskFolder 控制 Finder")
+          self.showFileMessage(ui("请在系统设置的「隐私与安全性 → 自动化」中允许 DeskFolder 控制 Finder", "Allow DeskFolder to control Finder in System Settings → Privacy & Security → Automation."))
         } else {
-          let detail = error[NSAppleScript.errorMessage] as? String ?? "未知错误"
-          self.showFileMessage("Finder 未能显示简介。\(detail)")
+          let detail = error[NSAppleScript.errorMessage] as? String ?? ui("未知错误", "Unknown error")
+          self.showFileMessage(ui("Finder 未能显示简介。\(detail)", "Finder could not show info. \(detail)"))
         }
       }
     }
