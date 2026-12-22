@@ -1795,10 +1795,11 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
       rects[$0]?.contains(p) == true
     }
   }
-  private func focus() {
+  func focus() {
+    guard let window, window.isVisible else { return }
     NSApp.activate(ignoringOtherApps: true)
-    window?.makeKey()
-    window?.makeFirstResponder(self)
+    window.makeKey()
+    window.makeFirstResponder(self)
   }
   override func mouseDown(with e: NSEvent) {
     cancelPendingRename()

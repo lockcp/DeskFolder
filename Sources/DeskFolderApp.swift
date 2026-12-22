@@ -355,7 +355,9 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   @objc private func showIcons() {
-    if let canvas, canvas.isListMode { canvas.toggleListMode() }
+    guard let canvas else { return }
+    if canvas.isListMode { canvas.toggleListMode() }
+    canvas.focus()
   }
 
   @objc private func toggleListBackground() {
@@ -363,7 +365,9 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
 
   @objc private func showList() {
-    if let canvas, !canvas.isListMode { canvas.toggleListMode() }
+    guard let canvas else { return }
+    if !canvas.isListMode { canvas.toggleListMode() }
+    canvas.focus()
   }
 
   @objc private func open() {
@@ -379,6 +383,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     hidden.toggle()
     prefs.set(hidden, forKey: "CanvasHidden")
     refreshSurface()
+    if !hidden { canvas?.focus() }
   }
 
   private let favoritesKey = "DeskFolderFavoritePaths"
@@ -516,6 +521,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     prefs.set(choice.path, forKey: "CanvasFolder")
     prefs.set(false, forKey: "CanvasHidden")
     refreshSurface()
+    canvas?.focus()
   }
 
   @objc private func setFinderMove() {
