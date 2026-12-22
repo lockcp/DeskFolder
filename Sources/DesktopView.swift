@@ -3050,10 +3050,29 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     focus()
     toggleSearch()
   }
-  func handleSearchKey(_ event: NSEvent) -> Bool {
-    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-    guard modifiers == (isListMode ? .command : .control),
-      event.charactersIgnoringModifiers?.lowercased() == "f" || event.keyCode == 3,
+  var allowsIconSearchKeyboardInput: Bool {
+    guard !isListMode, editor == nil, let window else { return false }
+    let responder = window.firstResponder
+    if responder == nil || responder === window || responder === self { return true }
+    guard let searchEditor = searchField?.currentEditor(), responder === searchEditor
+    else { return false }
+    return (searchEditor as? NSTextView)?.hasMarkedText() != true
+  }
+  static func isIconSearchShortcut(_ event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift, .function])
+    return modifiers == .control && (event.keyCode == 3
+      || event.charactersIgnoringModifiers?.lowercased() == "f")
+  }
+  private func handleSearchKey(_ event: NSEvent) -> Bool {
+    let matches: Bool
+    if isListMode {
+      let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      matches = modifiers == .command
+        && (event.charactersIgnoringModifiers?.lowercased() == "f" || event.keyCode == 3)
+    } else {
+      matches = Self.isIconSearchShortcut(event) && allowsIconSearchKeyboardInput
+    }
+    guard matches,
       let responder = window?.firstResponder,
       responder === self || responder === searchField?.currentEditor() else { return false }
     if !event.isARepeat { toggleSearch() }

@@ -39,8 +39,6 @@ final class DesktopSurface: NSWindow {
       switch event.type {
       case .leftMouseDown, .rightMouseDown:
         if !isKeyWindow || !NSApp.isActive { focusCanvas() }
-      case .keyDown:
-        if isKeyWindow, NSApp.isActive, canvas.handleSearchKey(event) { return }
       default:
         break
       }
@@ -86,6 +84,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var bar: NSStatusItem!
   private var surface: DesktopSurface?
   private lazy var canvas: DesktopView? = DesktopView(frame: .zero)
+  private var iconSearchKeyMonitor: Any?
   private var inboxSurfaces: [InboxSurface] = []
   private var inboxMonitors: [Any] = []
   private var inboxDragTimer: Timer?
@@ -139,6 +138,11 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     menu.delegate = self
     menu.autoenablesItems = false
     bar.menu = menu
+    iconSearchKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      guard let self, self.shouldHandleIconSearchKey(event) else { return event }
+      if !event.isARepeat { self.toggleIconSearch(nil) }
+      return nil
+    }
     NotificationCenter.default.addObserver(
       self, selector: #selector(screenChanged),
       name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -306,9 +310,24 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     surface.backgroundColor = canvas.isListMode ? .clear : NSColor.black.withAlphaComponent(0.004)
   }
 
-  @objc private func toggleIconSearch() {
-    guard iconSearchAvailable, NSApp.modalWindow == nil else { return }
+  @objc private func toggleIconSearch(_ sender: NSMenuItem?) {
+    guard iconSearchAvailable, NSApp.modalWindow == nil, surface?.attachedSheet == nil else { return }
+    if sender != nil, let event = NSApp.currentEvent, event.type == .keyDown,
+      DesktopView.isIconSearchShortcut(event)
+    {
+      guard shouldHandleIconSearchKey(event), !event.isARepeat else { return }
+    }
     canvas?.toggleIconSearch()
+  }
+
+  private func shouldHandleIconSearchKey(_ event: NSEvent) -> Bool {
+    guard iconSearchAvailable, NSApp.isActive, NSApp.modalWindow == nil,
+      let surface, surface.attachedSheet == nil, DesktopView.isIconSearchShortcut(event),
+      canvas?.allowsIconSearchKeyboardInput == true
+    else { return false }
+    if let keyWindow = NSApp.keyWindow, keyWindow !== surface { return false }
+    if let source = event.window { return source === surface }
+    return event.windowNumber == 0 && (NSApp.keyWindow === surface || NSApp.mainWindow === surface)
   }
 
   @objc private func activeAppChanged() {
@@ -482,7 +501,8 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       entry("不透明背景", #selector(toggleListBackground), "rectangle.fill")
       menu.items.last?.state = canvas?.hasOpaqueListBackground == true ? .on : .off
     } else if iconSearchAvailable {
-      entry("搜索桌面图标", #selector(toggleIconSearch), "magnifyingglass")
+      entry("搜索桌面图标", #selector(toggleIconSearch(_:)), "magnifyingglass", true, "f")
+      menu.items.last?.keyEquivalentModifierMask = .control
     }
     menu.addItem(.separator())
     entry("设置…", #selector(showSettings), "gearshape", true, ",")
@@ -888,6 +908,8 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
   func applicationWillTerminate(_ notification: Notification) {
+    if let iconSearchKeyMonitor { NSEvent.removeMonitor(iconSearchKeyMonitor) }
+    iconSearchKeyMonitor = nil
     if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
     shortcutMonitor = nil
     visibilityHotKey = nil
