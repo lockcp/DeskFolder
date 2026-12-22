@@ -35,28 +35,35 @@ extension NSView {
 
 // Only an explicit request may briefly show the list while the pointer is outside.
 struct HoverGate {
-  private var waitForExit = false
+  private var blockedAt: NSPoint?
   private var manualDeadline: TimeInterval?
 
   mutating func requestShow(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
     manualDeadline = now + 2.5
-    waitForExit = false
+    blockedAt = nil
   }
 
   mutating func cancelRequest() { manualDeadline = nil }
 
-  mutating func visible(inside: Bool, permitted: Bool, dragging: Bool, holding: Bool,
+  mutating func visible(inside: Bool, permitted: Bool, dragging: Bool, holding: Bool, point: NSPoint,
     now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
     let manual = manualDeadline.map { now < $0 } ?? false
     // Geometry alone ends the grace period. Focus and window metadata can arrive late.
     if inside || !manual { manualDeadline = nil }
     if !inside {
-      waitForExit = false
+      blockedAt = nil
       return holding || manual
     }
     if manual || holding || dragging { return true }
-    if !permitted { waitForExit = true }
-    return permitted && !waitForExit
+    guard permitted else {
+      blockedAt = point
+      return false
+    }
+    // A stationary pointer must not reopen the list just because focus changed.
+    // Moving out from under a covering window is enough, even within the list.
+    if let blockedAt, hypot(point.x - blockedAt.x, point.y - blockedAt.y) < 2 { return false }
+    blockedAt = nil
+    return true
   }
 
   static func holding(visible: Bool, modal: Bool, preview: Bool, menu: Bool,
