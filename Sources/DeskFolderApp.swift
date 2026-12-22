@@ -95,6 +95,19 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var settings: NSWindow?
   private var folder: URL?
   private var hidden = false
+  private let hoverRevealKey = "DeskFolderRevealListOnHover"
+  private var hoverRevealTimer: Timer?
+  private var keepListVisibleUntilPointerEnters = false
+  private let hoverReveal = NSButton(
+    checkboxWithTitle: "鼠标移入列表区域时显示，移出时隐藏", target: nil, action: nil)
+  private let shortcutKey = "DeskFolderDesktopVisibilityShortcut"
+  private var visibilityShortcut: DesktopVisibilityShortcut?
+  private var visibilityHotKey: DesktopVisibilityHotKey?
+  private var shortcutMonitor: Any?
+  private var shortcutStatusMessage = ""
+  private let recordShortcut = NSButton(title: "录制快捷键…", target: nil, action: nil)
+  private let clearShortcut = NSButton(title: "清除", target: nil, action: nil)
+  private let shortcutStatus = NSTextField(labelWithString: "")
   private let pathLabel = NSTextField(labelWithString: "")
   private let visibility = NSButton(title: "显示桌面", target: nil, action: nil)
   private let openButton = NSButton(title: "在访达中打开", target: nil, action: nil)
@@ -138,6 +151,14 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     if let path = prefs.string(forKey: "CanvasFolder"), validFolder(path) {
       folder = URL(fileURLWithPath: path, isDirectory: true)
     }
+    if let data = prefs.data(forKey: shortcutKey),
+      let shortcut = try? JSONDecoder().decode(DesktopVisibilityShortcut.self, from: data),
+      shortcut.isValid
+    {
+      visibilityShortcut = shortcut
+      visibilityHotKey = registerVisibilityHotKey(shortcut)
+      if visibilityHotKey == nil { shortcutStatusMessage = "快捷键不可用，请重新录制。" }
+    }
     refreshSurface()
     if folder == nil { showSettings() }
   }
@@ -160,6 +181,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
     updateSurfaceFrame()
     refreshInboxSurfaces()
+    updateHoverReveal()
   }
 
   private func updateSurfaceFrame() {
@@ -214,19 +236,64 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
           self?.refreshInboxSurfaces()
           self?.canvas?.refreshFinderCut()
           self?.updateSurfaceBackground()
+          self?.refreshHoverReveal()
         }
       }
       canvas?.setFolder(folder)
       updateSurfaceFrame()
       updateSurfaceBackground()
-      surface?.orderFrontRegardless()
     } else {
       canvas?.closeQuickLook()
       surface?.orderOut(nil)
     }
+    refreshHoverReveal()
     refreshInboxSurfaces()
     canvas?.refreshFinderCut()
     updateControls()
+  }
+
+  private var usesHoverReveal: Bool {
+    !hidden && folder != nil && canvas?.isListMode == true && prefs.bool(forKey: hoverRevealKey)
+  }
+
+  private func refreshHoverReveal() {
+    guard usesHoverReveal else {
+      hoverRevealTimer?.invalidate()
+      hoverRevealTimer = nil
+      keepListVisibleUntilPointerEnters = false
+      if !hidden && folder != nil { surface?.orderFrontRegardless() }
+      return
+    }
+    if hoverRevealTimer == nil {
+      // Poll the screen position so an ordered-out window never catches clicks.
+      hoverRevealTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        self?.updateHoverReveal()
+      }
+    }
+    updateHoverReveal()
+  }
+
+  private func updateHoverReveal() {
+    guard usesHoverReveal, let surface else { return }
+    let inside = surface.frame.contains(NSEvent.mouseLocation)
+    if inside { keepListVisibleUntilPointerEnters = false }
+    let interacting = surface.attachedSheet != nil || NSApp.modalWindow != nil
+      || NSEvent.pressedMouseButtons != 0 || canvas?.isReceivingFileDrag == true
+    let shouldShow = inside || keepListVisibleUntilPointerEnters || (surface.isVisible && interacting)
+    guard shouldShow != surface.isVisible else { return }
+    if shouldShow {
+      surface.orderFrontRegardless()
+    } else {
+      surface.orderOut(nil)
+    }
+    updateVisibilityControls()
+  }
+
+  @objc private func setHoverReveal() {
+    prefs.set(hoverReveal.state == .on, forKey: hoverRevealKey)
+    keepListVisibleUntilPointerEnters = false
+    refreshHoverReveal()
+    updateVisibilityControls()
   }
 
   private var iconSearchAvailable: Bool {
@@ -350,20 +417,27 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
   }
 
-  private func updateControls() {
-    let shown = !hidden && folder != nil
+  private func updateVisibilityControls() {
+    let shown = surface?.isVisible == true
     let image = NSImage(
       systemSymbolName: shown ? "desktopcomputer" : "rectangle.dashed",
       accessibilityDescription: appName)
     image?.isTemplate = true
     bar.button?.image = image
-    bar.button?.toolTip = appName + " · " + (shown ? "已显示" : "已隐藏")
+    let status = shown ? "已显示" : (usesHoverReveal ? "等待鼠标移入列表" : "已隐藏")
+    bar.button?.toolTip = appName + " · " + status
+    visibility.title = !hidden && folder != nil ? "隐藏桌面" : "显示桌面"
+    visibility.isEnabled = folder != nil
+  }
+
+  private func updateControls() {
+    updateVisibilityControls()
+    hoverReveal.state = prefs.bool(forKey: hoverRevealKey) ? .on : .off
+    updateShortcutControls()
     pathLabel.stringValue =
       folder.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "请选择要显示在桌面上的文件夹"
     pathLabel.toolTip = folder?.path
     openButton.isEnabled = folder != nil
-    visibility.title = shown ? "隐藏桌面" : "显示桌面"
-    visibility.isEnabled = folder != nil
     let status = SMAppService.mainApp.status
     login.state = status == .enabled || status == .requiresApproval ? .on : .off
     finderMove.state = prefs.bool(forKey: FinderPasteBridge.preference) ? .on : .off
@@ -428,6 +502,10 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   @objc private func showList() {
     guard let canvas else { return }
     if !canvas.isListMode { canvas.toggleListMode() }
+    if usesHoverReveal {
+      keepListVisibleUntilPointerEnters = true
+      updateHoverReveal()
+    }
     canvas.focus()
   }
 
@@ -442,6 +520,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       return
     }
     hidden.toggle()
+    keepListVisibleUntilPointerEnters = !hidden && prefs.bool(forKey: hoverRevealKey)
     prefs.set(hidden, forKey: "CanvasHidden")
     refreshSurface()
     if !hidden { canvas?.focus() }
@@ -579,6 +658,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     canvas?.closeQuickLook()
     folder = choice
     hidden = false
+    keepListVisibleUntilPointerEnters = prefs.bool(forKey: hoverRevealKey)
     prefs.set(choice.path, forKey: "CanvasFolder")
     prefs.set(false, forKey: "CanvasHidden")
     refreshSurface()
@@ -599,6 +679,100 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   func applicationDidBecomeActive(_ notification: Notification) {
     surface?.completeFocusRequest()
     if settings?.isVisible == true { updateControls() }
+  }
+
+  func applicationWillResignActive(_ notification: Notification) {
+    if shortcutMonitor != nil { finishShortcutRecording() }
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    if notification.object as? NSWindow === settings, shortcutMonitor != nil {
+      finishShortcutRecording()
+    }
+  }
+
+  private func registerVisibilityHotKey(_ shortcut: DesktopVisibilityShortcut) -> DesktopVisibilityHotKey? {
+    DesktopVisibilityHotKey(shortcut: shortcut) { [weak self] in
+      guard let self, self.folder != nil, NSApp.modalWindow == nil else { return }
+      self.toggle()
+    }
+  }
+
+  private func updateShortcutControls() {
+    if shortcutMonitor != nil {
+      recordShortcut.title = "取消录制"
+      shortcutStatus.stringValue = shortcutStatusMessage.isEmpty
+        ? "按组合键，或按 Esc 取消。" : shortcutStatusMessage
+    } else {
+      recordShortcut.title = "录制快捷键…"
+      let title = visibilityShortcut?.label ?? "未设置"
+      shortcutStatus.stringValue = shortcutStatusMessage.isEmpty
+        ? title : title + " · " + shortcutStatusMessage
+    }
+    shortcutStatus.toolTip = shortcutStatus.stringValue
+    clearShortcut.isEnabled = visibilityShortcut != nil
+  }
+
+  @objc private func beginShortcutRecording() {
+    if shortcutMonitor != nil {
+      shortcutStatusMessage = ""
+      finishShortcutRecording()
+      return
+    }
+    shortcutStatusMessage = ""
+    visibilityHotKey = nil
+    shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      guard let self, let settings = self.settings, event.window === settings else { return event }
+      if !event.isARepeat {
+        if event.keyCode == 53 {
+          self.shortcutStatusMessage = ""
+          self.finishShortcutRecording()
+        } else if let shortcut = DesktopVisibilityShortcut(event: event) {
+          self.finishShortcutRecording(with: shortcut)
+        } else {
+          self.shortcutStatusMessage = "请使用包含 ⌘、⌃ 或 ⌥ 的组合键。"
+          self.updateShortcutControls()
+        }
+      }
+      return nil
+    }
+    if shortcutMonitor == nil {
+      shortcutStatusMessage = "无法开始录制。"
+      finishShortcutRecording()
+    }
+    updateShortcutControls()
+  }
+
+  private func finishShortcutRecording(with shortcut: DesktopVisibilityShortcut? = nil) {
+    if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+    shortcutMonitor = nil
+    if let shortcut {
+      if let registered = registerVisibilityHotKey(shortcut),
+        let data = try? JSONEncoder().encode(shortcut)
+      {
+        visibilityShortcut = shortcut
+        visibilityHotKey = registered
+        prefs.set(data, forKey: shortcutKey)
+        shortcutStatusMessage = ""
+      } else {
+        shortcutStatusMessage = "组合键已被占用或不可用。"
+      }
+    }
+    if visibilityHotKey == nil, let visibilityShortcut {
+      visibilityHotKey = registerVisibilityHotKey(visibilityShortcut)
+      if visibilityHotKey == nil { shortcutStatusMessage = "快捷键不可用，请重新录制。" }
+    }
+    updateShortcutControls()
+  }
+
+  @objc private func removeVisibilityShortcut() {
+    if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+    shortcutMonitor = nil
+    visibilityShortcut = nil
+    visibilityHotKey = nil
+    shortcutStatusMessage = ""
+    prefs.removeObject(forKey: shortcutKey)
+    updateShortcutControls()
   }
 
   @objc private func setLogin() {
@@ -624,13 +798,14 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   @objc private func showSettings() {
     if settings == nil {
       let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 444, height: 368),
+        contentRect: NSRect(x: 0, y: 0, width: 444, height: 471),
         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
       window.title =
         appName + " "
         + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
           ?? "1.0")
       window.isReleasedWhenClosed = false
+      window.delegate = self
       let title = NSTextField(labelWithString: "桌面文件夹")
       title.font = .systemFont(ofSize: 17, weight: .semibold)
       title.frame = NSRect(x: 24, y: 263, width: 240, height: 26)
@@ -667,6 +842,23 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       finderStatus.frame = NSRect(x: 42, y: 103, width: 390, height: 21)
       for control in [title, chooseButton, pathLabel, desktopDrops, hint, dropPath, chooseDrop,
         resetDropPath] as [NSView] { control.frame.origin.y += 56 }
+      for control in [title, chooseButton, pathLabel, desktopDrops, hint, dropPath, chooseDrop,
+        resetDropPath, finderMove, finderStatus, login] as [NSView] { control.frame.origin.y += 103 }
+      hoverReveal.target = self
+      hoverReveal.action = #selector(setHoverReveal)
+      hoverReveal.frame = NSRect(x: 22, y: 142, width: 407, height: 23)
+      let shortcutLabel = NSTextField(labelWithString: "显示或隐藏桌面的快捷键")
+      shortcutLabel.frame = NSRect(x: 24, y: 115, width: 395, height: 19)
+      recordShortcut.target = self
+      recordShortcut.action = #selector(beginShortcutRecording)
+      recordShortcut.frame = NSRect(x: 17, y: 79, width: 140, height: 34)
+      clearShortcut.target = self
+      clearShortcut.action = #selector(removeVisibilityShortcut)
+      clearShortcut.frame = NSRect(x: 157, y: 79, width: 70, height: 34)
+      shortcutStatus.font = .systemFont(ofSize: 12)
+      shortcutStatus.textColor = .secondaryLabelColor
+      shortcutStatus.lineBreakMode = .byTruncatingTail
+      shortcutStatus.frame = NSRect(x: 24, y: 59, width: 395, height: 20)
       openButton.target = self
       openButton.action = #selector(open)
       openButton.frame = NSRect(x: 17, y: 17, width: 138, height: 34)
@@ -675,7 +867,8 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       visibility.frame = NSRect(x: 302, y: 17, width: 124, height: 34)
       visibility.keyEquivalent = "\r"
       for view in [title, chooseButton, pathLabel, desktopDrops, hint, dropPath, chooseDrop,
-        resetDropPath, finderMove, finderStatus, login, openButton, visibility] as [NSView]
+        resetDropPath, finderMove, finderStatus, login, hoverReveal, shortcutLabel, recordShortcut,
+        clearShortcut, shortcutStatus, openButton, visibility] as [NSView]
       {
         window.contentView?.addSubview(view)
       }
@@ -694,7 +887,14 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     return true
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-  func applicationWillTerminate(_ notification: Notification) { resetInboxSurfaces() }
+  func applicationWillTerminate(_ notification: Notification) {
+    if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+    shortcutMonitor = nil
+    visibilityHotKey = nil
+    hoverRevealTimer?.invalidate()
+    hoverRevealTimer = nil
+    resetInboxSurfaces()
+  }
   @objc private func quit() { NSApp.terminate(nil) }
 }
 

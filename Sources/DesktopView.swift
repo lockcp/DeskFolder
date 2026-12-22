@@ -2057,7 +2057,9 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     receipt.receive(image)
   }
 
+  private(set) var isReceivingFileDrag = false
   private func clearDropTargets() {
+    isReceivingFileDrag = false
     dropCache = nil
     targetFolder = nil
     dragInboxPath = nil
@@ -2160,6 +2162,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   }
   override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
     let operation = offer(sender)
+    isReceivingFileDrag = !operation.isEmpty && sender.draggingDestinationWindow === window
     if !operation.isEmpty, dragInboxPath == nil, let path = inboxPath {
       dragInboxPath = path
       needsDisplay = true
