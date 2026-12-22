@@ -33,14 +33,34 @@ extension NSView {
   var surfacePaper: NSColor { lightSurface ? .white : .black }
 }
 
-// An app switch while the pointer is inside must not act like a new mouse entry.
+// Only an explicit request may briefly show the list while the pointer is outside.
 struct HoverGate {
   private var waitForExit = false
+  private var manualDeadline: TimeInterval?
 
-  mutating func visible(inside: Bool, permitted: Bool, manual: Bool, dragging: Bool,
-    holding: Bool) -> Bool {
-    if !inside || manual { waitForExit = false }
-    else if !permitted { waitForExit = true }
-    return manual || dragging || holding || (inside && permitted && !waitForExit)
+  mutating func requestShow(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    manualDeadline = now + 2.5
+    waitForExit = false
+  }
+
+  mutating func cancelRequest() { manualDeadline = nil }
+
+  mutating func visible(inside: Bool, permitted: Bool, dragging: Bool, holding: Bool,
+    now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    let manual = manualDeadline.map { now < $0 } ?? false
+    // Geometry alone ends the grace period. Focus and window metadata can arrive late.
+    if inside || !manual { manualDeadline = nil }
+    if !inside {
+      waitForExit = false
+      return holding || manual
+    }
+    if manual || holding || dragging { return true }
+    if !permitted { waitForExit = true }
+    return permitted && !waitForExit
+  }
+
+  static func holding(visible: Bool, modal: Bool, preview: Bool, menu: Bool,
+    leftDown: Bool, tracking: Bool, receiving: Bool) -> Bool {
+    visible && (modal || preview || menu || (leftDown && (tracking || receiving)))
   }
 }

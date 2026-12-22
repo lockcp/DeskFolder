@@ -99,7 +99,6 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var hoverRevealTimer: Timer?
   private var hoverGate = HoverGate()
   private var idleDragGeneration = NSPasteboard(name: .drag).changeCount
-  private var keepListVisibleUntilPointerEnters = false
   private let hoverReveal = NSButton(
     checkboxWithTitle: ui("鼠标移入列表区域时显示，移出时隐藏", "Show the list on desktop hover and hide it on exit"), target: nil, action: nil)
   private let shortcutKey = "DeskFolderDesktopVisibilityShortcut"
@@ -256,6 +255,12 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         surface = panel
         canvas = view
         view.onInteractionFrameChange = { [weak self] in self?.updateSurfaceFrame() }
+        // A fast pass through the panel may fall between two timer ticks.
+        view.onListBoundary = { [weak self] entered in
+          guard let self, self.usesHoverReveal else { return }
+          if entered { self.hoverGate.cancelRequest() }
+          else { DispatchQueue.main.async { [weak self] in self?.updateHoverReveal() } }
+        }
         view.onViewModeChange = { [weak self] in
           self?.refreshInboxSurfaces()
           self?.canvas?.refreshFinderCut()
@@ -285,7 +290,6 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     guard usesHoverReveal else {
       hoverRevealTimer?.invalidate()
       hoverRevealTimer = nil
-      keepListVisibleUntilPointerEnters = false
       hoverGate = HoverGate()
       if !hidden && folder != nil { surface?.orderFrontRegardless() }
       return
@@ -307,7 +311,9 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       let records = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
         kCGNullWindowID) as? [[String: Any]] else { return false }
     let location = CGPoint(x: point.x, y: screen.frame.maxY - point.y)
+    let ownPanel = surface?.windowNumber
     for row in records {
+      if let ownPanel, row[kCGWindowNumber as String] as? Int == ownPanel { continue }
       guard let layer = row[kCGWindowLayer as String] as? Int, layer >= 0, (!dragging || layer == 0),
         (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
         let bounds = row[kCGWindowBounds as String] as? [String: Any],
@@ -332,13 +338,13 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       && board.availableType(from: DesktopView.dropTypes) != nil
     let clear = inside && (onDesktop || fileDrag)
       && uncoveredDesktop(at: point, dragging: fileDrag)
-    let manual = keepListVisibleUntilPointerEnters
-    if clear && onDesktop { keepListVisibleUntilPointerEnters = false }
-    let holding = surface.isVisible && (surface.attachedSheet != nil || NSApp.modalWindow != nil
-      || (onDesktop && buttons != 0) || canvas?.isReceivingFileDrag == true
-      || canvas?.isPreviewing == true || canvas?.trackingContextMenu == true)
+    let holding = HoverGate.holding(visible: surface.isVisible,
+      modal: surface.attachedSheet != nil || NSApp.modalWindow != nil,
+      preview: canvas?.isPreviewing == true, menu: canvas?.trackingContextMenu == true,
+      leftDown: buttons & 1 != 0, tracking: canvas?.trackingListGesture == true,
+      receiving: canvas?.isReceivingFileDrag == true)
     let shouldShow = hoverGate.visible(inside: inside, permitted: onDesktop && clear,
-      manual: manual, dragging: fileDrag && clear, holding: holding)
+      dragging: fileDrag && clear, holding: holding)
     guard shouldShow != surface.isVisible else { return }
     if shouldShow {
       updateSurfaceFrame()
@@ -352,7 +358,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
   @objc private func setHoverReveal() {
     prefs.set(hoverReveal.state == .on, forKey: hoverRevealKey)
-    keepListVisibleUntilPointerEnters = false
+    hoverGate = HoverGate()
     refreshHoverReveal()
     updateVisibilityControls()
   }
@@ -389,7 +395,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
   @objc private func activeAppChanged() {
     if NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-      keepListVisibleUntilPointerEnters = false
+      hoverGate.cancelRequest()
     }
     updateHoverReveal()
     canvas?.refreshFinderCut()
@@ -587,7 +593,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     guard let canvas else { return }
     if !canvas.isListMode { canvas.toggleListMode() }
     if usesHoverReveal {
-      keepListVisibleUntilPointerEnters = true
+      hoverGate.requestShow()
       updateHoverReveal()
     }
     canvas.focus()
@@ -604,7 +610,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       return
     }
     hidden.toggle()
-    keepListVisibleUntilPointerEnters = !hidden && prefs.bool(forKey: hoverRevealKey)
+    if usesHoverReveal { hoverGate.requestShow() }
     prefs.set(hidden, forKey: "CanvasHidden")
     refreshSurface()
     if !hidden { canvas?.focus() }
@@ -742,7 +748,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     canvas?.closeQuickLook()
     folder = choice
     hidden = false
-    keepListVisibleUntilPointerEnters = prefs.bool(forKey: hoverRevealKey)
+    if usesHoverReveal { hoverGate.requestShow() }
     prefs.set(choice.path, forKey: "CanvasFolder")
     prefs.set(false, forKey: "CanvasHidden")
     refreshSurface()

@@ -480,9 +480,12 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     super.updateTrackingAreas()
     refreshTracking()
   }
+  var onListBoundary: ((Bool) -> Void)?
   override func mouseEntered(with event: NSEvent) {
     if event.trackingArea === panelTracking {
-      updateHover(trackingFrame.contains(convert(event.locationInWindow, from: nil)))
+      let inside = trackingFrame.contains(convert(event.locationInWindow, from: nil))
+      updateHover(inside)
+      if isListMode && inside { onListBoundary?(true) }
     } else {
       super.mouseEntered(with: event)
     }
@@ -490,6 +493,7 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   override func mouseExited(with event: NSEvent) {
     if event.trackingArea === panelTracking {
       updateHover(false)
+      if isListMode { onListBoundary?(false) }
     } else {
       super.mouseExited(with: event)
     }
@@ -2136,6 +2140,10 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     receipt.receive(image)
   }
 
+  var trackingListGesture: Bool {
+    panelGesture != nil || resizingColumn != nil || headerClick || pressed != nil
+      || activeFileDrag != nil || scroller.hitPart != .noPart
+  }
   private(set) var isReceivingFileDrag = false
   private func clearDropTargets() {
     isReceivingFileDrag = false
