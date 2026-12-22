@@ -3045,6 +3045,11 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
   @objc private func toggleSearch() {
     if searchField == nil { beginSearch() } else { endSearch() }
   }
+  func toggleIconSearch() {
+    guard !isListMode else { return }
+    focus()
+    toggleSearch()
+  }
   private func handleSearchKey(_ event: NSEvent) -> Bool {
     let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
     guard modifiers == (isListMode ? .command : .control),

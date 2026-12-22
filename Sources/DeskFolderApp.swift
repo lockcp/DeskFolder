@@ -45,6 +45,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   private var bar: NSStatusItem!
   private var surface: DesktopSurface?
   private lazy var canvas: DesktopView? = DesktopView(frame: .zero)
+  private var iconSearchHotKey: IconSearchHotKey?
   private var inboxSurfaces: [InboxSurface] = []
   private var inboxMonitors: [Any] = []
   private var inboxDragTimer: Timer?
@@ -171,6 +172,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         view.onViewModeChange = { [weak self] in
           self?.refreshInboxSurfaces()
           self?.canvas?.refreshFinderCut()
+          self?.refreshIconSearchHotKey()
         }
       }
       canvas?.setFolder(folder)
@@ -182,7 +184,27 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
     refreshInboxSurfaces()
     canvas?.refreshFinderCut()
+    refreshIconSearchHotKey()
     updateControls()
+  }
+
+  private var iconSearchAvailable: Bool {
+    !hidden && surface?.isVisible == true && canvas?.isListMode == false
+  }
+
+  private func refreshIconSearchHotKey() {
+    guard iconSearchAvailable else {
+      iconSearchHotKey = nil
+      return
+    }
+    if iconSearchHotKey == nil {
+      iconSearchHotKey = IconSearchHotKey { [weak self] in self?.toggleIconSearch() }
+    }
+  }
+
+  @objc private func toggleIconSearch() {
+    guard iconSearchAvailable, NSApp.modalWindow == nil else { return }
+    canvas?.toggleIconSearch()
   }
 
   @objc private func activeAppChanged() {
@@ -348,6 +370,11 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     if list {
       entry("不透明背景", #selector(toggleListBackground), "rectangle.fill")
       menu.items.last?.state = canvas?.hasOpaqueListBackground == true ? .on : .off
+    } else if iconSearchAvailable {
+      entry("搜索桌面图标", #selector(toggleIconSearch), "magnifyingglass")
+      if iconSearchHotKey == nil {
+        entry("⌃F 无法注册，请用上方菜单搜索", nil, "exclamationmark.circle")
+      }
     }
     menu.addItem(.separator())
     entry("设置…", #selector(showSettings), "gearshape", true, ",")
@@ -632,7 +659,10 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     return true
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-  func applicationWillTerminate(_ notification: Notification) { resetInboxSurfaces() }
+  func applicationWillTerminate(_ notification: Notification) {
+    iconSearchHotKey = nil
+    resetInboxSurfaces()
+  }
   @objc private func quit() { NSApp.terminate(nil) }
 }
 
