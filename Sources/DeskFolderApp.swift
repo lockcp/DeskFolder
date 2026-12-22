@@ -313,7 +313,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
   @objc private func toggleIconSearch(_ sender: NSMenuItem?) {
     guard iconSearchAvailable, NSApp.modalWindow == nil, surface?.attachedSheet == nil else { return }
     if sender != nil, let event = NSApp.currentEvent, event.type == .keyDown,
-      DesktopView.isIconSearchShortcut(event)
+      DesktopView.isSearchShortcut(event)
     {
       guard shouldHandleIconSearchKey(event), !event.isARepeat else { return }
     }
@@ -322,7 +322,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
   private func shouldHandleIconSearchKey(_ event: NSEvent) -> Bool {
     guard iconSearchAvailable, NSApp.isActive, NSApp.modalWindow == nil,
-      let surface, surface.attachedSheet == nil, DesktopView.isIconSearchShortcut(event),
+      let surface, surface.attachedSheet == nil, DesktopView.isSearchShortcut(event),
       canvas?.allowsIconSearchKeyboardInput == true
     else { return false }
     if let keyWindow = NSApp.keyWindow, keyWindow !== surface { return false }
@@ -502,7 +502,7 @@ final class DeskFolderApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
       menu.items.last?.state = canvas?.hasOpaqueListBackground == true ? .on : .off
     } else if iconSearchAvailable {
       entry("搜索桌面图标", #selector(toggleIconSearch(_:)), "magnifyingglass", true, "f")
-      menu.items.last?.keyEquivalentModifierMask = .control
+      menu.items.last?.keyEquivalentModifierMask = .command
     }
     menu.addItem(.separator())
     entry("设置…", #selector(showSettings), "gearshape", true, ",")

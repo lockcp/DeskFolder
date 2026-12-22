@@ -657,10 +657,6 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
 
   func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
     guard control === searchField, !textView.hasMarkedText() else { return false }
-    // Control-F may arrive as the text system's moveForward: command.
-    if !isListMode, let event = NSApp.currentEvent, event.type == .keyDown, handleSearchKey(event) {
-      return true
-    }
     switch command {
     case #selector(NSResponder.cancelOperation(_:)):
       endSearch()
@@ -2375,6 +2371,8 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     add("新建文件夹", #selector(newFolder), icon: "folder.badge.plus")
     let searchTitle = isListMode ? "搜索当前列表" : "搜索桌面图标"
     add(searchField == nil ? searchTitle : "关闭搜索", #selector(toggleSearch), icon: "magnifyingglass")
+    m.items.last?.keyEquivalent = "f"
+    m.items.last?.keyEquivalentModifierMask = .command
     m.addItem(.separator())
     add(
       isListMode ? "切换为图标" : "切换为列表", #selector(toggleListMode),
@@ -3058,21 +3056,13 @@ final class DesktopView: NSView, NSDraggingSource, NSSearchFieldDelegate, QLPrev
     else { return false }
     return (searchEditor as? NSTextView)?.hasMarkedText() != true
   }
-  static func isIconSearchShortcut(_ event: NSEvent) -> Bool {
+  static func isSearchShortcut(_ event: NSEvent) -> Bool {
     let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift, .function])
-    return modifiers == .control && (event.keyCode == 3
+    return modifiers == .command && (event.keyCode == 3
       || event.charactersIgnoringModifiers?.lowercased() == "f")
   }
   private func handleSearchKey(_ event: NSEvent) -> Bool {
-    let matches: Bool
-    if isListMode {
-      let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-      matches = modifiers == .command
-        && (event.charactersIgnoringModifiers?.lowercased() == "f" || event.keyCode == 3)
-    } else {
-      matches = Self.isIconSearchShortcut(event) && allowsIconSearchKeyboardInput
-    }
-    guard matches,
+    guard Self.isSearchShortcut(event), isListMode || allowsIconSearchKeyboardInput,
       let responder = window?.firstResponder,
       responder === self || responder === searchField?.currentEditor() else { return false }
     if !event.isARepeat { toggleSearch() }
